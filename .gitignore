@@ -1,0 +1,45 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+credentials.json
+
+# AWS / IaC
+.aws-sam/
+samconfig.toml
+cdk.out/
+.serverless/
+*.tfstate
+*.tfstate.*
+.terraform/
+
+# Node.js / Frontend
+node_modules/
+dist/
+build/
+.next/
+out/
+.cache/
+npm-debug.log*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Java / Go / Rust
+target/
+*.exe
