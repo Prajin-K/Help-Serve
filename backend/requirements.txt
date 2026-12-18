@@ -1,6 +1,7 @@
 fastapi>=0.115.0
 mangum>=0.18.0
 pydantic>=2.9.0
+python-multipart>=0.0.9
 boto3>=1.35.0
 strands-agents>=0.0.1
 cedarpy>=4.0.0

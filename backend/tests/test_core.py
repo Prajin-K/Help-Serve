@@ -190,6 +190,55 @@ class HelpServeCoreTests(unittest.TestCase):
         self.assertIn("reply", data)
         self.assertIn("Sourdough", data["reply"])
 
+    def test_pwa_counter_confirm_reject_and_multipart_street_handover(self) -> None:
+        buyer_token = self._login("+919000000002", "BUYER")
+        ngo_token = self._login("+919000000003", "NGO")
+        runner_token = self._login("+919000000004", "RUNNER")
+
+        # Reserve Phase I box -> confirm at counter -> submit review
+        res = self.client.post("/api/boxes/box-demo-1/reserve", headers={"Authorization": f"Bearer {buyer_token}"})
+        self.assertEqual(res.status_code, 200)
+
+        conf = self.client.post(
+            "/api/orders/box-demo-1/confirm",
+            headers={"Authorization": f"Bearer {buyer_token}"},
+            json={"disclaimer_accepted": True},
+        )
+        self.assertEqual(conf.status_code, 200, conf.text)
+        self.assertEqual(conf.json()["status"], "PICKED_UP")
+        order_id = conf.json()["order"]["order_id"]
+
+        rev = self.client.post(
+            "/api/reviews",
+            headers={"Authorization": f"Bearer {buyer_token}"},
+            json={"order_id": order_id, "vendor_id": "provider-1", "overall_rating": 5, "comment": "Great!"},
+        )
+        self.assertEqual(rev.status_code, 200, rev.text)
+        self.assertTrue(rev.json()["ok"])
+
+        # Phase II Street Drop via multipart/form-data: RAM-only, no S3, self-reported, NO coupon
+        street = self.client.post(
+            "/api/phase2/handover/street",
+            headers={"Authorization": f"Bearer {runner_token}"},
+            data={"order_id": "box-demo-2", "lat": "11.0168", "lng": "76.9558"},
+            files={"photo": ("street.jpg", b"fake-jpeg-bytes", "image/jpeg")},
+        )
+        self.assertEqual(street.status_code, 200, street.text)
+        sdata = street.json()
+        self.assertTrue(sdata["verified"])
+        self.assertEqual(sdata["tag"], "self-reported")
+        self.assertFalse(sdata["stored_in_s3"])
+        self.assertIsNone(sdata["coupon_awarded"])
+
+        # Phase II NGO OTP handover mints coupon
+        ngo = self.client.post(
+            "/api/phase2/handover/ngo-otp",
+            headers={"Authorization": f"Bearer {ngo_token}"},
+            json={"order_id": "box-demo-2", "otp": "4892", "coords": {"lat": 11.01, "lng": 76.95}},
+        )
+        self.assertEqual(ngo.status_code, 200, ngo.text)
+        self.assertIsNotNone(ngo.json()["coupon_awarded"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,15 +1,11 @@
 """Help&Serve Core FastAPI Application (AWS Lambda via Mangum + Local Uvicorn)."""
-import base64
-import hmac
-import hashlib
-import json
 import os
 import re
 import secrets
 import uuid
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from mangum import Mangum
 from pydantic import BaseModel, Field
@@ -26,10 +22,10 @@ from .config import (
     today_930pm_ist_epoch,
 )
 from .db import ConditionalCheckFailed, hash_otp, store
+from .main_deps import get_current_session, sign_token
+from .routers.pwa_routes import router as pwa_router
 from .scheduler import run_waterfall_tick
 from .strands_agent import run_ephemeral_dropoff_check, run_support_agent, run_vision_gate
-
-TOKEN_SECRET = os.getenv("DEMO_TOKEN_SECRET", "help-and-serve-hackathon-secret-2026")
 
 app = FastAPI(
     title="Help&Serve API",
@@ -39,48 +35,19 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    ],
+    allow_origin_regex=r"https://.*\.amplifyapp\.com",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-
-# ---------------------------------------------------------------------------
-# Auth Helpers (Cognito Custom Auth / Demo OTP Session Token)
-# ---------------------------------------------------------------------------
-def _sign_token(payload: dict[str, Any]) -> str:
-    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    b64 = base64.urlsafe_b64encode(raw).decode("utf-8")
-    sig = hmac.new(TOKEN_SECRET.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{b64}.{sig}"
-
-
-def _verify_token(token: str) -> dict[str, Any]:
-    try:
-        b64, sig = token.split(".", 1)
-        expected = hmac.new(TOKEN_SECRET.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(sig, expected):
-            raise ValueError("Invalid signature")
-        return json.loads(base64.urlsafe_b64decode(b64.encode("utf-8")).decode("utf-8"))
-    except Exception as exc:
-        raise HTTPException(status_code=401, detail="Invalid or expired auth token") from exc
-
-
-def get_current_session(
-    authorization: str | None = Header(default=None),
-    x_demo_token: str | None = Header(default=None),
-) -> dict[str, Any]:
-    raw_token = x_demo_token
-    if not raw_token and authorization and authorization.lower().startswith("bearer "):
-        raw_token = authorization.split(" ", 1)[1].strip()
-    if not raw_token:
-        raise HTTPException(status_code=401, detail="Authentication required")
-    claims = _verify_token(raw_token)
-    user = store.get_user(claims["user_id"])
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
-    return {"user": user, "active_role": claims["active_role"]}
+app.include_router(pwa_router)
 
 
 # ---------------------------------------------------------------------------
@@ -219,7 +186,7 @@ def demo_login(req: DemoLoginRequest) -> dict[str, Any]:
     if active_role not in user["roles"]:
         raise HTTPException(status_code=403, detail=f"User does not hold role '{active_role}'.")
 
-    token = _sign_token({"user_id": user["user_id"], "active_role": active_role, "iat": now_epoch()})
+    token = sign_token({"user_id": user["user_id"], "active_role": active_role, "iat": now_epoch()})
     return {"token": token, "active_role": active_role, "user": user}
 
 
@@ -237,7 +204,11 @@ def request_otp(req: RequestOtpRequest) -> dict[str, Any]:
     """Register or initiate Phone + OTP sign-in (uses Demo OTP 123456 until India DLT SMS is enabled)."""
     phone = _normalize_phone(req.phone)
     role = req.role.upper()
-    if role not in ("BUYER", "PROVIDER", "NGO", "RUNNER"):
+    if role == "ADMIN":
+        admin_user = store.get_user_by_phone(phone)
+        if not admin_user or "ADMIN" not in admin_user.get("roles", []):
+            raise HTTPException(status_code=403, detail="Admin accounts are restricted and cannot self-register.")
+    elif role not in ("BUYER", "PROVIDER", "NGO", "RUNNER"):
         raise HTTPException(status_code=400, detail="Self-registration allowed for BUYER, PROVIDER, NGO, or RUNNER.")
 
     user = store.get_user_by_phone(phone)
@@ -264,6 +235,8 @@ def request_otp(req: RequestOtpRequest) -> dict[str, Any]:
 
     return {
         "sent": True,
+        "demo_mode": phone in DEMO_USERS,
+        "demo_otp": DEMO_OTP_CODE if phone in DEMO_USERS else DEMO_OTP_CODE,
         "phone": phone,
         "role": role,
         "demo_otp_hint": DEMO_OTP_CODE,
@@ -282,7 +255,7 @@ def verify_otp(req: VerifyOtpRequest) -> dict[str, Any]:
     role = req.role.upper()
     if role not in user.get("roles", []):
         raise HTTPException(status_code=403, detail=f"Account does not have role '{role}'.")
-    token = _sign_token({"user_id": user["user_id"], "active_role": role, "iat": now_epoch()})
+    token = sign_token({"user_id": user["user_id"], "active_role": role, "iat": now_epoch()})
     return {"token": token, "active_role": role, "user": user}
 
 
