@@ -1,4 +1,4 @@
-"""Clean PWA-compatible FastAPI endpoints for counter confirm/reject, reviews, and Phase II handovers."""
+"""Clean PWA-compatible FastAPI endpoints for counter confirm/reject, reviews, impact, alerts, and shelters."""
 import base64
 import uuid
 from typing import Any
@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from ..cedar_authz import check_cedar_policy
-from ..config import DEMO_OTP_CODE, DEMO_USERS, LOCAL_MODE, current_week_key, now_epoch
+from ..config import DEMO_OTP_CODE, DEMO_USERS, LOCAL_MODE, current_week_key, now_epoch, now_ist
 from ..db import hash_otp, store
 from ..main_deps import get_current_session
 from ..scheduler import run_waterfall_tick
@@ -37,6 +37,12 @@ class NgoOtpHandoverRequest(BaseModel):
     order_id: str  # accepts box_id or order_id
     otp: str
     coords: dict[str, float] | None = None
+    shelter_id: str | None = None
+
+
+class ShelterNeedUpdateRequest(BaseModel):
+    meals_needed: int = Field(ge=0, le=500)
+    urgency: str | None = None
 
 
 def _find_or_create_order_for_ref(ref_id: str, claimer_id: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -132,8 +138,8 @@ def reject_at_counter(
     audit = run_dispute_audit(
         packed_photo_s3_key=packed_key,
         complaint_photo_s3_key=req.complaint_photo_s3_key,
-        description=req.description,
         category=req.category or "FOOD_QUALITY_DISPUTE",
+        description=req.description,
     )
 
     ticket = {
@@ -170,6 +176,7 @@ def submit_verified_review(
         "ticket_type": "RATING",
         "box_id": "",
         "vendor_id": req.vendor_id,
+        "buyer_name": session["user"].get("name", "Verified Buyer"),
         "order_id": req.order_id,
         "ratings": {"overall": req.overall_rating},
         "comment": req.comment.strip(),
@@ -180,7 +187,7 @@ def submit_verified_review(
     }
     store.put_review(review)
 
-    # Recalculate and persist vendor avg_rating across all verified RATING reviews
+    # Recalculate and persist vendor avg_rating and review_count across all RATING reviews
     vendor_scores = [
         int(r["ratings"]["overall"])
         for r in store.list_reviews()
@@ -192,11 +199,190 @@ def submit_verified_review(
     vendor = store.get_user(req.vendor_id)
     if vendor and vendor_scores:
         vendor["avg_rating"] = round(sum(vendor_scores) / len(vendor_scores), 2)
+        vendor["review_count"] = len(vendor_scores)
         store.put_user(vendor)
 
-    return {"ok": True, "review": review, "vendor_avg_rating": vendor.get("avg_rating") if vendor else None}
+    return {
+        "ok": True,
+        "review": review,
+        "vendor_avg_rating": vendor.get("avg_rating") if vendor else None,
+        "vendor_review_count": vendor.get("review_count", len(vendor_scores)) if vendor else len(vendor_scores),
+    }
 
 
+@router.get("/vendors/{vendor_id}/reviews")
+def get_vendor_reviews(vendor_id: str) -> dict[str, Any]:
+    vendor = store.get_user(vendor_id) or {}
+    reviews = [
+        {
+            "ticket_id": r["ticket_id"],
+            "buyer_name": r.get("buyer_name", "Verified Buyer"),
+            "rating": r.get("ratings", {}).get("overall", 5),
+            "comment": r.get("comment", ""),
+            "created_at": r.get("created_at", 0),
+        }
+        for r in store.list_reviews()
+        if r.get("ticket_type") == "RATING"
+        and r.get("vendor_id") == vendor_id
+        and r.get("admin_decision") == "APPROVED"
+    ]
+    return {
+        "vendor_id": vendor_id,
+        "vendor_name": vendor.get("name", "Partner Store"),
+        "avg_rating": vendor.get("avg_rating", 4.8),
+        "review_count": int(vendor.get("review_count", len(reviews))),
+        "reviews": reviews,
+    }
+
+
+@router.get("/impact")
+def get_platform_impact() -> dict[str, Any]:
+    boxes = store.list_boxes()
+    orders = store.list_orders()
+    rescued_box_ids = {b["box_id"] for b in boxes if b.get("status") in ("PICKED_UP", "DELIVERED")}
+    for o in orders:
+        if o.get("inspection_confirmed") or o.get("handover_verified"):
+            rescued_box_ids.add(o["box_id"])
+
+    meals_rescued = len(rescued_box_ids)
+    kg_food_saved = round(meals_rescued * 0.45, 2)
+    co2_avoided_kg = round(kg_food_saved * 2.5, 2)
+    inr_saved_by_students = sum(
+        max(0, int(b.get("locked_mrp", 0)) - int(b.get("price", 0)))
+        for b in boxes
+        if b.get("phase") == "PHASE_1" and b.get("status") == "PICKED_UP"
+    )
+    return {
+        "meals_rescued": meals_rescued,
+        "kg_food_saved": kg_food_saved,
+        "co2_avoided_kg": co2_avoided_kg,
+        "inr_saved_by_students": inr_saved_by_students,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Follow Store & Flash Drop Alerts
+# ---------------------------------------------------------------------------
+@router.post("/vendors/{vendor_id}/follow")
+def toggle_follow_vendor(
+    vendor_id: str,
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    user = session["user"]
+    followed = list(user.get("followed_vendors", []))
+    if vendor_id in followed:
+        followed.remove(vendor_id)
+        following = False
+    else:
+        followed.append(vendor_id)
+        following = True
+    user["followed_vendors"] = followed
+    store.put_user(user)
+    return {"following": following, "followed_vendors": followed}
+
+
+@router.get("/alerts/drops")
+def get_followed_drop_alerts(session: dict[str, Any] = Depends(get_current_session)) -> dict[str, Any]:
+    run_waterfall_tick()
+    followed = set(session["user"].get("followed_vendors", []))
+    if not followed:
+        return {"alerts": [], "count": 0, "followed_vendors": []}
+
+    alerts = [
+        {
+            "box_id": b["box_id"],
+            "vendor_id": b["vendor_id"],
+            "vendor_name": b.get("vendor_name", "Followed Store"),
+            "title": b.get("item_name", ""),
+            "phase": b["phase"],
+            "discount_pct": b.get("discount_pct", 70),
+            "price": b["price"],
+            "locked_mrp": b["locked_mrp"],
+        }
+        for b in store.list_boxes()
+        if b.get("status") == "AVAILABLE" and b.get("vendor_id") in followed
+    ]
+    return {"alerts": alerts, "count": len(alerts), "followed_vendors": list(followed)}
+
+
+# ---------------------------------------------------------------------------
+# Provider Zero-Waste Streak & Impact / CSR Certificate
+# ---------------------------------------------------------------------------
+@router.get("/provider/impact-summary")
+def get_provider_impact_summary(session: dict[str, Any] = Depends(get_current_session)) -> dict[str, Any]:
+    if session["active_role"] != "PROVIDER":
+        raise HTTPException(status_code=403, detail="Only Provider accounts can view store impact summary.")
+    user = session["user"]
+    vid = user["user_id"]
+    boxes = store.list_boxes()
+    orders = store.list_orders()
+
+    rescued_ids = {
+        b["box_id"]
+        for b in boxes
+        if b.get("vendor_id") == vid and b.get("status") in ("PICKED_UP", "DELIVERED")
+    }
+    for o in orders:
+        if o.get("vendor_id") == vid and (o.get("inspection_confirmed") or o.get("handover_verified")):
+            rescued_ids.add(o["box_id"])
+
+    boxes_rescued = len(rescued_ids)
+    kg_food_saved = round(boxes_rescued * 0.45, 2)
+    co2_avoided_kg = round(kg_food_saved * 2.5, 2)
+    avg_rating = float(user.get("avg_rating", 4.8))
+    review_count = int(user.get("review_count", 0))
+    threshold = 1 if LOCAL_MODE else 10
+    zero_waste_partner = boxes_rescued >= threshold and avg_rating >= 4.5
+
+    return {
+        "vendor_id": vid,
+        "vendor_name": user.get("name", "Partner Store"),
+        "fssai_license": user.get("fssai_or_ngo_license", "FSSAI-PENDING"),
+        "boxes_rescued": boxes_rescued,
+        "kg_food_saved": kg_food_saved,
+        "co2_avoided_kg": co2_avoided_kg,
+        "avg_rating": avg_rating,
+        "review_count": review_count,
+        "zero_waste_partner": zero_waste_partner,
+        "month_label": now_ist().strftime("%B %Y"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Shelter Capacity & Hunger-Hotspot Pins
+# ---------------------------------------------------------------------------
+@router.get("/shelters/needs")
+def get_shelter_needs() -> dict[str, Any]:
+    return {"shelters": store.list_shelters()}
+
+
+@router.post("/shelters/{shelter_id}/need")
+def update_shelter_need(
+    shelter_id: str,
+    req: ShelterNeedUpdateRequest,
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    if session["active_role"] not in ("NGO", "ADMIN"):
+        raise HTTPException(status_code=403, detail="Only NGO or Admin accounts can update shelter capacity.")
+    shelter = store.get_shelter(shelter_id)
+    if not shelter:
+        raise HTTPException(status_code=404, detail="Shelter hotspot not found.")
+
+    shelter["meals_needed"] = req.meals_needed
+    if req.meals_needed <= 0:
+        shelter["urgency"] = "FULFILLED"
+    elif req.urgency in ("HIGH", "MEDIUM", "FULFILLED"):
+        shelter["urgency"] = req.urgency
+    else:
+        shelter["urgency"] = "HIGH" if req.meals_needed >= 10 else "MEDIUM"
+    shelter["updated_at"] = now_epoch()
+    store.put_shelter(shelter)
+    return {"shelter": shelter}
+
+
+# ---------------------------------------------------------------------------
+# Phase II Handovers (NGO OTP + Coupon Mint vs. RAM-Only Street Drop)
+# ---------------------------------------------------------------------------
 @router.post("/phase2/handover/ngo-otp")
 def phase2_ngo_otp_handover(
     req: NgoOtpHandoverRequest,
@@ -229,11 +415,21 @@ def phase2_ngo_otp_handover(
     order["handover_type"] = "NGO_OTP"
     order["handover_verified"] = True
     order["coords"] = req.coords
+    order["shelter_id"] = req.shelter_id or "shelter-1"
     store.put_order(order)
 
     if box:
         box["status"] = "DELIVERED"
         store.put_box(box)
+
+    target_shelter = store.get_shelter(req.shelter_id or "shelter-1")
+    if target_shelter:
+        remaining = max(0, int(target_shelter.get("meals_needed", 0)) - 1)
+        target_shelter["meals_needed"] = remaining
+        if remaining == 0:
+            target_shelter["urgency"] = "FULFILLED"
+        target_shelter["updated_at"] = now
+        store.put_shelter(target_shelter)
 
     if "RUNNER" in user.get("roles", []) or role == "RUNNER":
         store.increment_runner_pickup(user["user_id"], current_week_key())
@@ -251,6 +447,7 @@ def phase2_ngo_otp_handover(
     return {
         "verified": True,
         "order": order,
+        "shelter": target_shelter,
         "coupon_awarded": {"code": coupon["coupon_id"], "value": coupon["discount_value"]},
     }
 

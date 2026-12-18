@@ -98,11 +98,13 @@ def _initial_seed_boxes() -> list[dict[str, Any]]:
             "box_id": "box-demo-1",
             "vendor_id": "provider-1",
             "vendor_name": "Warm Hearth Bakery & Cafe",
-            "area": "koramangala",
+            "area": "Peelamedu, Coimbatore",
             "item_id": "menu-1",
             "item_name": "Artisan Sourdough & Croissant Box",
             "category": "BAKERY",
             "dietary_tag": "Eggless",
+            "box_type": "MYSTERY",
+            "allergens": ["Contains Dairy", "Gluten"],
             "cooked_at": now - 3600,
             "locked_mrp": 450,
             "price": 135,  # 70% off
@@ -122,11 +124,13 @@ def _initial_seed_boxes() -> list[dict[str, Any]]:
             "box_id": "box-demo-2",
             "vendor_id": "provider-1",
             "vendor_name": "Warm Hearth Bakery & Cafe",
-            "area": "koramangala",
+            "area": "Peelamedu, Coimbatore",
             "item_id": "menu-2",
             "item_name": "Hot Paneer Tikka & Dal Makhani Thali",
             "category": "HOT_MEAL",
             "dietary_tag": "Pure Veg",
+            "box_type": "TRANSPARENT",
+            "allergens": ["Contains Dairy"],
             "cooked_at": now - 1800,
             "locked_mrp": 320,
             "price": 0,
@@ -145,6 +149,48 @@ def _initial_seed_boxes() -> list[dict[str, Any]]:
     ]
 
 
+def _initial_seed_shelters() -> list[dict[str, Any]]:
+    now = now_epoch()
+    return [
+        {
+            "user_id": "shelter-1",
+            "entity_type": "SHELTER",
+            "shelter_id": "shelter-1",
+            "name": "Peelamedu Night Shelter",
+            "area": "Peelamedu, Coimbatore",
+            "lat": 11.0245,
+            "lng": 77.0028,
+            "meals_needed": 18,
+            "urgency": "HIGH",
+            "updated_at": now,
+        },
+        {
+            "user_id": "shelter-2",
+            "entity_type": "SHELTER",
+            "shelter_id": "shelter-2",
+            "name": "Gandhipuram Bus Stand Hotspot",
+            "area": "Gandhipuram, Coimbatore",
+            "lat": 11.0183,
+            "lng": 76.9674,
+            "meals_needed": 12,
+            "urgency": "HIGH",
+            "updated_at": now,
+        },
+        {
+            "user_id": "shelter-3",
+            "entity_type": "SHELTER",
+            "shelter_id": "shelter-3",
+            "name": "CMCH Hospital Waiting Area",
+            "area": "Gopalapuram, Coimbatore",
+            "lat": 10.9965,
+            "lng": 76.9708,
+            "meals_needed": 6,
+            "urgency": "MEDIUM",
+            "updated_at": now,
+        },
+    ]
+
+
 class LocalStore:
     """Thread-safe-enough single-process in-memory store mirroring DynamoDB semantics."""
 
@@ -153,6 +199,7 @@ class LocalStore:
 
     def reset(self) -> None:
         self.users: dict[str, dict[str, Any]] = {u["user_id"]: deepcopy(u) for u in DEMO_USERS.values()}
+        self.shelters: dict[str, dict[str, Any]] = {s["shelter_id"]: s for s in _initial_seed_shelters()}
         self.menu: list[dict[str, Any]] = deepcopy(SEED_MENU)
         self.boxes: dict[str, dict[str, Any]] = {b["box_id"]: b for b in _initial_seed_boxes()}
         self.orders: dict[str, dict[str, Any]] = {}
@@ -204,7 +251,44 @@ class Store:
                 )
             except ClientError:
                 pass
-        return {"users": len(DEMO_USERS), "menu": len(SEED_MENU), "boxes": 2}
+        for s in _initial_seed_shelters():
+            try:
+                self._users.put_item(
+                    Item=_to_dynamo(s),
+                    ConditionExpression="attribute_not_exists(user_id)",
+                )
+            except ClientError:
+                pass
+        return {"users": len(DEMO_USERS), "menu": len(SEED_MENU), "boxes": 2, "shelters": 3}
+
+    # --- Shelters & Hunger Hotspots ---
+    def list_shelters(self) -> list[dict[str, Any]]:
+        if self.local:
+            return sorted([deepcopy(s) for s in _LOCAL.shelters.values()], key=lambda x: x["shelter_id"])
+        resp = self._users.scan(FilterExpression=Attr("entity_type").eq("SHELTER"))
+        items = [_from_dynamo(x) for x in resp.get("Items", [])]
+        if not items:
+            items = _initial_seed_shelters()
+            for s in items:
+                self.put_shelter(s)
+        return sorted(items, key=lambda x: x["shelter_id"])
+
+    def get_shelter(self, shelter_id: str) -> dict[str, Any] | None:
+        if self.local:
+            s = _LOCAL.shelters.get(shelter_id)
+            return deepcopy(s) if s else None
+        resp = self._users.get_item(Key={"user_id": shelter_id})
+        item = resp.get("Item")
+        return _from_dynamo(item) if item and item.get("entity_type") == "SHELTER" else None
+
+    def put_shelter(self, shelter: dict[str, Any]) -> None:
+        data = deepcopy(shelter)
+        data["user_id"] = data["shelter_id"]
+        data["entity_type"] = "SHELTER"
+        if self.local:
+            _LOCAL.shelters[data["shelter_id"]] = data
+            return
+        self._users.put_item(Item=_to_dynamo(data))
 
     # --- Users ---
     def get_user(self, user_id: str) -> dict[str, Any] | None:

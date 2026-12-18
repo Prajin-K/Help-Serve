@@ -145,19 +145,20 @@ def run_ephemeral_dropoff_check(image_b64: str | None, media_type: str = "image/
 def run_dispute_audit(
     packed_photo_s3_key: str,
     complaint_photo_s3_key: str,
-    description: str,
     category: str = "FOOD_QUALITY_DISPUTE",
+    description: str = "",
 ) -> dict[str, Any]:
     """
     Strands AI DisputeAudit: compare provider 'Packed Today' photo and buyer complaint photo
-    plus dispute description. Always routes unclear/flagged cases to Human Review Queue.
+    plus dispute description. Returns verdict in {"UNCLEAR", "FLAGGED", "LIKELY_VALID"}
+    and always routes to Human Review Queue.
     """
     prompt = (
         f"You are DisputeAudit for Help&Serve. Category: {category}. "
         f"Buyer description: '{description}'. "
         f"Packed S3 key: '{packed_photo_s3_key or 'none'}', Complaint S3 key: '{complaint_photo_s3_key or 'none'}'. "
         "Assess whether there is a portion mismatch, spoilage, or unclear evidence requiring human review. "
-        'Reply strictly in JSON: {"verdict": "UNCLEAR"|"MISMATCH_DETECTED"|"EVIDENCE_INCOMPLETE", "flags": [string], "summary": string}.'
+        'Reply strictly in JSON: {"verdict": "UNCLEAR"|"FLAGGED"|"LIKELY_VALID", "flags": [string], "summary": string}.'
     )
 
     try:
@@ -186,15 +187,18 @@ def run_dispute_audit(
             inferenceConfig={"maxTokens": 250, "temperature": 0.1},
         )
         parsed = _parse_json_response(resp["output"]["message"]["content"][0]["text"])
+        verdict = parsed.get("verdict", "UNCLEAR")
+        if verdict not in ("UNCLEAR", "FLAGGED", "LIKELY_VALID"):
+            verdict = "UNCLEAR"
         return {
-            "verdict": parsed.get("verdict", "UNCLEAR"),
+            "verdict": verdict,
             "flags": parsed.get("flags", [category.lower(), "human_review_required"]),
             "summary": parsed.get("summary", "Dispute audited by Strands AI and routed to Human Review Queue."),
             "engine": f"strands-dispute-audit + {BEDROCK_MODEL_ID}",
         }
     except Exception:
-        has_both = bool(packed_photo_s3_key and complaint_photo_s3_key)
-        verdict = "UNCLEAR" if not has_both else "EVIDENCE_COMPARED_UNCLEAR"
+        has_photo = bool(complaint_photo_s3_key)
+        verdict = "FLAGGED" if has_photo and description else "UNCLEAR"
         return {
             "verdict": verdict,
             "flags": [category.lower(), "human_review_required"],

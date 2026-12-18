@@ -5,20 +5,40 @@ import { HelpServeAPI } from '../api/client';
 export default function NgoRunnerWorkspace({ user }) {
   const [freeBoxes, setFreeBoxes] = useState([]);
   const [selectedBox, setSelectedBox] = useState(null);
+  const [shelters, setShelters] = useState([]);
+  const [selectedShelterId, setSelectedShelterId] = useState('shelter-1');
+  const [showNeedEditor, setShowNeedEditor] = useState(false);
+  const [editMealsNeeded, setEditMealsNeeded] = useState(18);
   const [mode, setMode] = useState('NGO_OTP');
   const [coords, setCoords] = useState(null);
   const [otp, setOtp] = useState('');
   const [streetPhoto, setStreetPhoto] = useState(null);
   const [resultMsg, setResultMsg] = useState('');
 
-  useEffect(() => {
+  function loadData() {
     HelpServeAPI.getBoxes('PHASE_2')
       .then((items) => {
         setFreeBoxes(items);
         if (items.length) setSelectedBox(items[0]);
       })
       .catch((e) => setResultMsg(e.message));
+
+    HelpServeAPI.getShelterNeeds()
+      .then((res) => {
+        const list = res.shelters || [];
+        setShelters(list);
+        if (list.length && !list.some((s) => s.shelter_id === selectedShelterId)) {
+          setSelectedShelterId(list[0].shelter_id);
+        }
+      })
+      .catch(() => {});
+  }
+
+  useEffect(() => {
+    loadData();
   }, []);
+
+  const selectedShelter = shelters.find((s) => s.shelter_id === selectedShelterId) || shelters[0];
 
   function captureGps() {
     if (!navigator.geolocation) {
@@ -31,6 +51,21 @@ export default function NgoRunnerWorkspace({ user }) {
     );
   }
 
+  async function handleUpdateShelterNeed(e) {
+    e.preventDefault();
+    if (!selectedShelter) return;
+    try {
+      await HelpServeAPI.updateShelterNeed(selectedShelter.shelter_id, {
+        meals_needed: Number(editMealsNeeded),
+      });
+      setShowNeedEditor(false);
+      setResultMsg(`Updated ${selectedShelter.name} capacity to ${editMealsNeeded} meals needed.`);
+      loadData();
+    } catch (err) {
+      setResultMsg(`Error: ${err.message}`);
+    }
+  }
+
   async function handleCompleteDrop(e) {
     e.preventDefault();
     if (!selectedBox) {
@@ -39,12 +74,18 @@ export default function NgoRunnerWorkspace({ user }) {
     }
     try {
       if (mode === 'NGO_OTP') {
-        const res = await HelpServeAPI.verifyNgoOtpHandover(selectedBox.box_id, otp, coords);
+        const res = await HelpServeAPI.verifyNgoOtpHandover(
+          selectedBox.box_id,
+          otp,
+          coords,
+          selectedShelter?.shelter_id || null
+        );
         setResultMsg(
           res.coupon_awarded
             ? `OTP Verified! Earned ₹${res.coupon_awarded.value} Phase I Coupon (${res.coupon_awarded.code}).`
             : 'NGO Handover Verified!'
         );
+        loadData();
       } else {
         if (!streetPhoto) {
           setResultMsg('Please capture a no-face parcel photo for ephemeral RAM verification.');
@@ -52,6 +93,7 @@ export default function NgoRunnerWorkspace({ user }) {
         }
         await HelpServeAPI.submitStreetHandover(selectedBox.box_id, streetPhoto, coords);
         setResultMsg('Street handover logged as "self-reported" (Photo discarded from RAM, zero S3 storage).');
+        loadData();
       }
     } catch (err) {
       setResultMsg(`Error: ${err.message}`);
@@ -76,7 +118,7 @@ export default function NgoRunnerWorkspace({ user }) {
         </div>
       </div>
 
-      {/* Dark-Mode Route Map Card */}
+      {/* Dark-Mode Route Map & Hunger-Hotspot Pins Card */}
       <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-3 shadow-md">
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold text-amber-300">Phase II • ₹0 Free Rescue</span>
@@ -107,9 +149,74 @@ export default function NgoRunnerWorkspace({ user }) {
           <div className="border-l-2 border-dashed border-tangerine/70 h-4 ml-2" />
           <div className="flex items-center gap-2 text-xs">
             <Navigation className="w-4 h-4 text-emerald-400" />
-            <span className="font-semibold">{selectedBox?.shelter_name || 'Peelamedu Night Shelter'}</span>
+            <span className="font-semibold">
+              {selectedShelter?.name || selectedBox?.shelter_name || 'Peelamedu Night Shelter'}
+            </span>
           </div>
         </div>
+
+        {/* Live Shelter Capacity & Hunger-Hotspot Pins */}
+        {shelters.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-slate-300">
+              <span className="font-semibold">Shelter &amp; Hunger-Hotspot Pins</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditMealsNeeded(selectedShelter?.meals_needed ?? 10);
+                  setShowNeedEditor((v) => !v);
+                }}
+                className="text-amber-300 underline"
+              >
+                Update Shelter Need
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {shelters.map((s) => {
+                const badgeStyle =
+                  s.urgency === 'HIGH'
+                    ? 'bg-red-500/20 text-red-300 border-red-400/30'
+                    : s.urgency === 'MEDIUM'
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
+                    : 'bg-slate-700 text-slate-300 border-slate-600';
+                const active = selectedShelterId === s.shelter_id;
+                return (
+                  <button
+                    key={s.shelter_id}
+                    type="button"
+                    onClick={() => setSelectedShelterId(s.shelter_id)}
+                    className={`w-full text-left px-3 py-2 rounded-xl border text-xs flex items-center justify-between transition ${
+                      active ? 'bg-slate-800 border-tangerine' : 'bg-slate-800/50 border-slate-700'
+                    }`}
+                  >
+                    <div>
+                      <p className="font-semibold text-white">{s.name}</p>
+                      <p className="text-[10px] text-slate-400">{s.meals_needed} meals needed tonight</p>
+                    </div>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${badgeStyle}`}>
+                      {s.urgency}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {showNeedEditor && (
+              <form onSubmit={handleUpdateShelterNeed} className="flex gap-2 pt-1">
+                <input
+                  type="number"
+                  min={0}
+                  max={500}
+                  value={editMealsNeeded}
+                  onChange={(e) => setEditMealsNeeded(e.target.value)}
+                  className="flex-1 bg-slate-800 border border-slate-600 rounded-lg px-2.5 py-1 text-xs text-white"
+                />
+                <button className="bg-tangerine text-white text-xs font-bold px-3 py-1 rounded-lg">
+                  Save
+                </button>
+              </form>
+            )}
+          </div>
+        )}
 
         <button
           type="button"
@@ -158,7 +265,7 @@ export default function NgoRunnerWorkspace({ user }) {
                 maxLength={6}
                 value={otp}
                 onChange={(e) => setOtp(e.target.value)}
-                placeholder="Enter NGO Caretaker OTP"
+                placeholder="Enter NGO Caretaker OTP (e.g. 4892)"
                 className="bg-transparent w-full text-sm font-bold tracking-widest outline-none"
                 required
               />

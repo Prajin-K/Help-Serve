@@ -362,6 +362,88 @@ class HelpServeCoreTests(unittest.TestCase):
         )
         self.assertEqual(r2.status_code, 200)
         self.assertEqual(store.get_user("provider-1")["avg_rating"], 4.0)
+        self.assertEqual(store.get_user("provider-1")["review_count"], 2)
+
+        vrev = self.client.get("/api/vendors/provider-1/reviews")
+        self.assertEqual(vrev.status_code, 200)
+        self.assertEqual(vrev.json()["avg_rating"], 4.0)
+        self.assertEqual(vrev.json()["review_count"], 2)
+        self.assertEqual(len(vrev.json()["reviews"]), 2)
+
+        boxes_res = self.client.get("/api/boxes?phase=PHASE_1").json()["boxes"]
+        self.assertEqual(boxes_res[0]["vendor_rating"], 4.0)
+        self.assertEqual(boxes_res[0]["vendor_review_count"], 2)
+
+    def test_impact_follow_alerts_mystery_allergens_and_shelters(self) -> None:
+        provider_token = self._login("+919000000001", "PROVIDER")
+        buyer_token = self._login("+919000000002", "BUYER")
+        ngo_token = self._login("+919000000003", "NGO")
+
+        # 1. Mystery box + vendor-declared allergens
+        created = self.client.post(
+            "/api/boxes",
+            headers={"Authorization": f"Bearer {provider_token}"},
+            json={
+                "item_id": "menu-1",
+                "price": 135,
+                "dietary_tag": "Eggless",
+                "box_type": "MYSTERY",
+                "allergens": ["Contains Nuts", "Contains Dairy"],
+                "cooked_hours_ago": 1,
+            },
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        cbox = created.json()["box"]
+        self.assertEqual(cbox["box_type"], "MYSTERY")
+        self.assertEqual(cbox["allergens"], ["Contains Nuts", "Contains Dairy"])
+
+        # 2. Follow store + Flash drop alerts
+        fol = self.client.post(
+            "/api/vendors/provider-1/follow",
+            headers={"Authorization": f"Bearer {buyer_token}"},
+        )
+        self.assertEqual(fol.status_code, 200)
+        self.assertTrue(fol.json()["following"])
+
+        alerts = self.client.get("/api/alerts/drops", headers={"Authorization": f"Bearer {buyer_token}"})
+        self.assertEqual(alerts.status_code, 200)
+        self.assertGreaterEqual(alerts.json()["count"], 2)
+
+        # 3. Complete a Phase I pickup and verify GET /api/impact + provider impact summary
+        self.client.post(f"/api/boxes/{cbox['box_id']}/reserve", headers={"Authorization": f"Bearer {buyer_token}"})
+        self.client.post(
+            f"/api/orders/{cbox['box_id']}/confirm",
+            headers={"Authorization": f"Bearer {buyer_token}"},
+            json={"disclaimer_accepted": True},
+        )
+        imp = self.client.get("/api/impact").json()
+        self.assertEqual(imp["meals_rescued"], 1)
+        self.assertEqual(imp["kg_food_saved"], 0.45)
+        self.assertEqual(imp["inr_saved_by_students"], 315)
+
+        pimp = self.client.get("/api/provider/impact-summary", headers={"Authorization": f"Bearer {provider_token}"}).json()
+        self.assertEqual(pimp["boxes_rescued"], 1)
+        self.assertTrue(pimp["zero_waste_partner"])
+
+        # 4. Shelter capacity update & decrement on NGO OTP handover
+        shelters = self.client.get("/api/shelters/needs").json()["shelters"]
+        self.assertEqual(len(shelters), 3)
+
+        upd = self.client.post(
+            "/api/shelters/shelter-1/need",
+            headers={"Authorization": f"Bearer {ngo_token}"},
+            json={"meals_needed": 5},
+        )
+        self.assertEqual(upd.status_code, 200)
+        self.assertEqual(upd.json()["shelter"]["meals_needed"], 5)
+
+        ngo_drop = self.client.post(
+            "/api/phase2/handover/ngo-otp",
+            headers={"Authorization": f"Bearer {ngo_token}"},
+            json={"order_id": "box-demo-2", "otp": "4892", "shelter_id": "shelter-1"},
+        )
+        self.assertEqual(ngo_drop.status_code, 200, ngo_drop.text)
+        self.assertEqual(ngo_drop.json()["shelter"]["meals_needed"], 4)
 
 
 if __name__ == "__main__":

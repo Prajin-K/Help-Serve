@@ -89,7 +89,7 @@ class ProviderOnboardRequest(BaseModel):
 
 class NgoOnboardRequest(BaseModel):
     org_name: str
-    area: str = "koramangala"
+    area: str = "Peelamedu, Coimbatore"
     ngo_license_id: str
     ngo_doc_s3_key: str = ""
 
@@ -104,6 +104,8 @@ class CreateBoxRequest(BaseModel):
     item_id: str
     price: int
     dietary_tag: str = Field(description="Pure Veg | Jain | Eggless | Non-Veg")
+    box_type: str = Field(default="TRANSPARENT", description="TRANSPARENT | MYSTERY")
+    allergens: list[str] = Field(default_factory=list)
     cooked_hours_ago: float = Field(default=1.0, ge=0.0, le=24.0)
     packed_photo_s3_key: str = ""
     packed_photo_b64: str | None = None
@@ -423,6 +425,18 @@ def list_boxes(phase: str | None = None, dietary_tag: str | None = None) -> dict
         boxes = [b for b in boxes if b["phase"] == phase]
     if dietary_tag and dietary_tag != "ALL":
         boxes = [b for b in boxes if b["dietary_tag"] == dietary_tag]
+
+    vendor_cache: dict[str, dict[str, Any] | None] = {}
+    for b in boxes:
+        vid = b.get("vendor_id", "")
+        if vid not in vendor_cache:
+            vendor_cache[vid] = store.get_user(vid)
+        v = vendor_cache[vid] or {}
+        b["vendor_rating"] = v.get("avg_rating", 4.8)
+        b["vendor_review_count"] = int(v.get("review_count", 0))
+        b.setdefault("box_type", "TRANSPARENT")
+        b.setdefault("allergens", [])
+
     return {"boxes": boxes, "now_epoch": now_epoch(), "phase2_cutoff_epoch": today_930pm_ist_epoch()}
 
 
@@ -433,6 +447,10 @@ def create_box(req: CreateBoxRequest, session: dict[str, Any] = Depends(get_curr
     allowed, reason = check_cedar_policy(user, role, "list_box")
     if not allowed:
         raise HTTPException(status_code=403, detail=reason)
+
+    box_type = req.box_type.upper()
+    if box_type not in ("TRANSPARENT", "MYSTERY"):
+        raise HTTPException(status_code=400, detail="box_type must be TRANSPARENT or MYSTERY.")
 
     menu_item = store.get_menu_item(user["user_id"], req.item_id)
     if not menu_item:
@@ -472,11 +490,13 @@ def create_box(req: CreateBoxRequest, session: dict[str, Any] = Depends(get_curr
         "box_id": box_id,
         "vendor_id": user["user_id"],
         "vendor_name": user["name"],
-        "area": user.get("area", "koramangala"),
+        "area": user.get("area", "Peelamedu, Coimbatore"),
         "item_id": menu_item["item_id"],
         "item_name": menu_item["item_name"],
         "category": menu_item["category"],
         "dietary_tag": req.dietary_tag,
+        "box_type": box_type,
+        "allergens": [a.strip() for a in req.allergens if a.strip()],
         "cooked_at": cooked_at,
         "locked_mrp": mrp,
         "price": req.price,

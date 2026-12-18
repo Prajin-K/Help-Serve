@@ -59,13 +59,13 @@ export default function App() {
     }
   }
 
-  async function handleSendChat(e) {
-    e.preventDefault();
-    const text = chatInput.trim();
+  async function handleSendChat(e, overrideText = null) {
+    if (e) e.preventDefault();
+    const text = (overrideText ?? chatInput).trim();
     if (!text || chatBusy) return;
     const next = [...chatMessages, { sender: 'user', text }];
     setChatMessages(next);
-    setChatInput('');
+    if (!overrideText) setChatInput('');
     setChatBusy(true);
     try {
       const res = await HelpServeAPI.askSupportAssistant(text, next.slice(-6));
@@ -76,6 +76,13 @@ export default function App() {
       setChatBusy(false);
     }
   }
+
+  const quickChipsByRole = {
+    BUYER: ['Pure Veg/Jain boxes now', 'How do I pay at counter?', 'My earned coupons'],
+    PROVIDER: ['Check my FSSAI status', '60-80% price lock rules', 'Food safety cutoffs'],
+    NGO_RUNNER: ['My weekly Cedar quota', 'Shelters needing meals', 'How do OTP coupons work?'],
+    ADMIN: ['Pending review tickets', 'How does AI dispute audit work?', 'Simulate 9:30 PM flip'],
+  };
 
   if (!user) {
     return (
@@ -177,6 +184,18 @@ export default function App() {
                 </div>
               ))}
               {chatBusy && <p className="text-[11px] text-espresso/60 italic">Checking live data...</p>}
+            </div>
+            <div className="px-2.5 py-1.5 bg-oat flex flex-wrap gap-1 border-t border-amber-900/10">
+              {(quickChipsByRole[role] || quickChipsByRole.BUYER).map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => handleSendChat(null, chip)}
+                  className="text-[10px] font-semibold bg-white border border-amber-900/15 text-forest px-2 py-1 rounded-full hover:bg-emerald-50"
+                >
+                  {chip}
+                </button>
+              ))}
             </div>
             <form onSubmit={handleSendChat} className="p-2 bg-white border-t border-amber-900/10 flex gap-1.5">
               <input

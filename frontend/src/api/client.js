@@ -206,8 +206,10 @@ export const HelpServeAPI = {
         ...b,
         title: b.item_name,
         dietary_tags: normalizeDietaryTagList(b.dietary_tag),
-        rating: 4.8,
-        review_count: 42,
+        box_type: b.box_type || 'TRANSPARENT',
+        allergens: b.allergens || [],
+        rating: b.vendor_rating ?? 4.8,
+        review_count: b.vendor_review_count ?? 0,
         distance_km: 1.2,
         shelter_name: 'Asha Night Shelter',
         cooked_at: new Date((b.cooked_at || 0) * 1000).toISOString(),
@@ -236,6 +238,8 @@ export const HelpServeAPI = {
         item_id: payload.item_id,
         price: Number(payload.price),
         dietary_tag,
+        box_type: payload.box_type || 'TRANSPARENT',
+        allergens: payload.allergens || [],
         cooked_hours_ago: istTimeToHoursAgo(payload.cooked_at_ist),
         packed_photo_s3_key: payload.packed_photo_s3_key || '',
         packed_photo_b64: payload.packed_photo_b64 || null,
@@ -287,11 +291,11 @@ export const HelpServeAPI = {
   },
 
   // 6. Phase II NGO & Volunteer Runner Handover
-  verifyNgoOtpHandover: async (orderId, otp, coords) => {
+  verifyNgoOtpHandover: async (orderId, otp, coords, shelterId = null) => {
     if (USE_MOCK) return { verified: true, coupon_awarded: { code: 'SERVE30', value: 30 } };
     return apiFetch('/api/phase2/handover/ngo-otp', {
       method: 'POST',
-      body: JSON.stringify({ order_id: orderId, otp, coords }),
+      body: JSON.stringify({ order_id: orderId, otp, coords, shelter_id: shelterId }),
     });
   },
 
@@ -337,10 +341,64 @@ export const HelpServeAPI = {
     });
   },
 
-  // 8. Earned Phase I Coupons & Strands AI Care Chat
+  // 8. Earned Phase I Coupons, Orders, Reviews, Impact, Follow Alerts, Shelters & AI Care
   getCoupons: async () => {
     if (USE_MOCK) return [];
     return apiFetch('/api/coupons');
+  },
+
+  getOrders: async () => {
+    if (USE_MOCK) return [];
+    return apiFetch('/api/orders');
+  },
+
+  getVendorReviews: async (vendorId) => {
+    if (USE_MOCK) return { vendor_id: vendorId, vendor_name: 'Partner Store', avg_rating: 4.8, review_count: 0, reviews: [] };
+    return apiFetch(`/api/vendors/${encodeURIComponent(vendorId)}/reviews`);
+  },
+
+  getImpactStats: async () => {
+    if (USE_MOCK) return { meals_rescued: 0, kg_food_saved: 0, co2_avoided_kg: 0, inr_saved_by_students: 0 };
+    return apiFetch('/api/impact');
+  },
+
+  toggleFollowVendor: async (vendorId) => {
+    if (USE_MOCK) return { following: true, followed_vendors: [vendorId] };
+    return apiFetch(`/api/vendors/${encodeURIComponent(vendorId)}/follow`, { method: 'POST' });
+  },
+
+  getDropAlerts: async () => {
+    if (USE_MOCK) return { alerts: [], count: 0, followed_vendors: [] };
+    return apiFetch('/api/alerts/drops');
+  },
+
+  getProviderImpact: async () => {
+    if (USE_MOCK) {
+      return {
+        vendor_name: 'Warm Hearth Bakery & Cafe',
+        fssai_license: 'FSSAI-21226000194821',
+        boxes_rescued: 0,
+        kg_food_saved: 0,
+        co2_avoided_kg: 0,
+        avg_rating: 4.8,
+        zero_waste_partner: false,
+        month_label: 'December 2026',
+      };
+    }
+    return apiFetch('/api/provider/impact-summary');
+  },
+
+  getShelterNeeds: async () => {
+    if (USE_MOCK) return { shelters: [] };
+    return apiFetch('/api/shelters/needs');
+  },
+
+  updateShelterNeed: async (shelterId, payload) => {
+    if (USE_MOCK) return { shelter: { shelter_id: shelterId, ...payload } };
+    return apiFetch(`/api/shelters/${encodeURIComponent(shelterId)}/need`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   askSupportAssistant: async (message, history = []) => {
