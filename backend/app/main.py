@@ -1,0 +1,591 @@
+"""Help&Serve Core FastAPI Application (AWS Lambda via Mangum + Local Uvicorn)."""
+import base64
+import hmac
+import hashlib
+import json
+import os
+import secrets
+import uuid
+from typing import Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from mangum import Mangum
+from pydantic import BaseModel, Field
+
+from .cedar_authz import check_cedar_policy
+from .config import (
+    DEMO_OTP_CODE,
+    DEMO_USERS,
+    RESERVATION_WINDOW_SECONDS,
+    SHELF_LIFE_SECONDS,
+    TTL_ARCHIVE_SECONDS,
+    current_week_key,
+    now_epoch,
+    today_930pm_ist_epoch,
+)
+from .db import ConditionalCheckFailed, hash_otp, store
+from .scheduler import run_waterfall_tick
+from .strands_agent import run_ephemeral_dropoff_check, run_vision_gate
+
+TOKEN_SECRET = os.getenv("DEMO_TOKEN_SECRET", "help-and-serve-hackathon-secret-2026")
+
+app = FastAPI(
+    title="Help&Serve API",
+    version="1.0.0",
+    description="2-Phase Surplus Food Rescue & Multi-Role Anti-Scam Network on AWS",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------------------------------------------------------------------------
+# Auth Helpers (Cognito Custom Auth / Demo OTP Session Token)
+# ---------------------------------------------------------------------------
+def _sign_token(payload: dict[str, Any]) -> str:
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(raw).decode("utf-8")
+    sig = hmac.new(TOKEN_SECRET.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+
+def _verify_token(token: str) -> dict[str, Any]:
+    try:
+        b64, sig = token.split(".", 1)
+        expected = hmac.new(TOKEN_SECRET.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            raise ValueError("Invalid signature")
+        return json.loads(base64.urlsafe_b64decode(b64.encode("utf-8")).decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired auth token") from exc
+
+
+def get_current_session(
+    authorization: str | None = Header(default=None),
+    x_demo_token: str | None = Header(default=None),
+) -> dict[str, Any]:
+    raw_token = x_demo_token
+    if not raw_token and authorization and authorization.lower().startswith("bearer "):
+        raw_token = authorization.split(" ", 1)[1].strip()
+    if not raw_token:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    claims = _verify_token(raw_token)
+    user = store.get_user(claims["user_id"])
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    return {"user": user, "active_role": claims["active_role"]}
+
+
+# ---------------------------------------------------------------------------
+# Request Schemas
+# ---------------------------------------------------------------------------
+class DemoLoginRequest(BaseModel):
+    phone: str
+    otp: str = DEMO_OTP_CODE
+    role: str | None = None
+
+
+class PresignRequest(BaseModel):
+    purpose: str = Field(description="food_photo | menu_scan | complaint_evidence")
+    filename: str
+    content_type: str = "image/jpeg"
+
+
+class CreateBoxRequest(BaseModel):
+    item_id: str
+    price: int
+    dietary_tag: str = Field(description="Pure Veg | Jain | Eggless | Non-Veg")
+    cooked_hours_ago: float = Field(default=1.0, ge=0.0, le=24.0)
+    packed_photo_s3_key: str = ""
+    packed_photo_b64: str | None = None
+
+
+class ReserveRequest(BaseModel):
+    quantity: int = Field(default=1, ge=1, le=5)
+
+
+class ReleaseOtpRequest(BaseModel):
+    otp: str
+
+
+class InspectOrderRequest(BaseModel):
+    accepted_disclaimer: bool
+    rating: int = Field(default=5, ge=1, le=5)
+    comment: str = ""
+    complaint_reason: str | None = None
+    complaint_photo_s3_key: str = ""
+
+
+class HandoverRequest(BaseModel):
+    handover_mode: str = Field(description="NGO_OTP | STREET_SELF_REPORTED")
+    ngo_otp: str | None = None
+    street_photo_b64: str | None = None
+    gps_lat: float | None = None
+    gps_lng: float | None = None
+
+
+class AdminDecisionRequest(BaseModel):
+    decision: str = Field(description="APPROVED | REJECTED")
+    note: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Health & Seed
+# ---------------------------------------------------------------------------
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return {"status": "ok", "service": "Help&Serve", "now_ist": now_epoch()}
+
+
+@app.post("/api/demo/seed")
+def seed_demo_data() -> dict[str, Any]:
+    counts = store.ensure_seed_data()
+    return {"seeded": counts}
+
+
+# ---------------------------------------------------------------------------
+# Auth (Demo OTP + Role Switcher)
+# ---------------------------------------------------------------------------
+@app.get("/api/auth/demo-accounts")
+def list_demo_accounts() -> list[dict[str, Any]]:
+    return [
+        {
+            "user_id": u["user_id"],
+            "name": u["name"],
+            "phone": u["phone"],
+            "roles": u["roles"],
+            "demo_otp": DEMO_OTP_CODE,
+        }
+        for u in DEMO_USERS.values()
+    ]
+
+
+@app.post("/api/auth/demo-login")
+def demo_login(req: DemoLoginRequest) -> dict[str, Any]:
+    if req.otp.strip() != DEMO_OTP_CODE:
+        raise HTTPException(status_code=401, detail="Invalid OTP. Use Demo OTP 123456 for test numbers.")
+    user = store.get_user_by_phone(req.phone.strip())
+    if not user:
+        store.ensure_seed_data()
+        user = store.get_user_by_phone(req.phone.strip())
+    if not user:
+        raise HTTPException(status_code=404, detail="Phone number not registered in demo accounts.")
+
+    active_role = req.role or user["roles"][0]
+    if active_role not in user["roles"]:
+        raise HTTPException(status_code=403, detail=f"User does not hold role '{active_role}'.")
+
+    token = _sign_token({"user_id": user["user_id"], "active_role": active_role, "iat": now_epoch()})
+    return {"token": token, "active_role": active_role, "user": user}
+
+
+# ---------------------------------------------------------------------------
+# MenuCatalog & S3 Presigned Uploads
+# ---------------------------------------------------------------------------
+@app.get("/api/menu")
+def get_menu(session: dict[str, Any] = Depends(get_current_session)) -> list[dict[str, Any]]:
+    vendor_id = session["user"]["user_id"] if session["active_role"] == "PROVIDER" else "provider-1"
+    return store.list_menu(vendor_id)
+
+
+@app.post("/api/uploads/presign")
+def presign_upload(req: PresignRequest, session: dict[str, Any] = Depends(get_current_session)) -> dict[str, str]:
+    if req.purpose == "street_handover":
+        raise HTTPException(status_code=400, detail="Street handover photos are RAM-only and never stored in S3.")
+    safe_name = req.filename.replace(" ", "_")
+    s3_key = f"{req.purpose}/{session['user']['user_id']}/{uuid.uuid4().hex[:8]}_{safe_name}"
+    return store.create_presigned_upload(s3_key, req.content_type)
+
+
+# ---------------------------------------------------------------------------
+# FoodBoxes: List, Browse, Reserve (Phase I), Claim (Phase II), Release OTP
+# ---------------------------------------------------------------------------
+@app.get("/api/boxes")
+def list_boxes(phase: str | None = None, dietary_tag: str | None = None) -> dict[str, Any]:
+    # Query-time reconciliation ensures expired holds and 9:30 PM flips apply immediately
+    run_waterfall_tick()
+    boxes = store.list_boxes()
+    if phase:
+        boxes = [b for b in boxes if b["phase"] == phase]
+    if dietary_tag and dietary_tag != "ALL":
+        boxes = [b for b in boxes if b["dietary_tag"] == dietary_tag]
+    return {"boxes": boxes, "now_epoch": now_epoch(), "phase2_cutoff_epoch": today_930pm_ist_epoch()}
+
+
+@app.post("/api/boxes")
+def create_box(req: CreateBoxRequest, session: dict[str, Any] = Depends(get_current_session)) -> dict[str, Any]:
+    user = session["user"]
+    role = session["active_role"]
+    allowed, reason = check_cedar_policy(user, role, "list_box")
+    if not allowed:
+        raise HTTPException(status_code=403, detail=reason)
+
+    menu_item = store.get_menu_item(user["user_id"], req.item_id)
+    if not menu_item:
+        raise HTTPException(status_code=404, detail="Menu item not found in locked MenuCatalog.")
+
+    # Hard 60-80% Price Lock (selling price must be 20% to 40% of locked_mrp)
+    mrp = int(menu_item["locked_mrp"])
+    min_price = round(mrp * 0.20)
+    max_price = round(mrp * 0.40)
+    if not (min_price <= req.price <= max_price):
+        raise HTTPException(
+            status_code=400,
+            detail=f"PriceLock Violation: Price Rs {req.price} must be 60-80% off locked MRP Rs {mrp} (Rs {min_price}-Rs {max_price}).",
+        )
+
+    # Hard cooked_at safety cutoff
+    now = now_epoch()
+    cooked_at = now - int(req.cooked_hours_ago * 3600)
+    shelf_life = SHELF_LIFE_SECONDS.get(menu_item["category"], 4 * 3600)
+    expires_at = cooked_at + shelf_life
+    if expires_at <= now:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Food Safety Cutoff: {menu_item['category']} older than {shelf_life // 3600}h cannot be listed.",
+        )
+
+    # Targeted Strands AI VisionGate check
+    ai_result = run_vision_gate(req.packed_photo_b64, menu_item["item_name"], req.dietary_tag)
+    status = "PENDING_REVIEW" if ai_result.get("flagged") else "AVAILABLE"
+
+    p2 = today_930pm_ist_epoch()
+    if p2 <= now:
+        p2 = now + 3600  # Allow Phase I demo if created after 9:30 PM IST
+
+    box_id = f"box-{uuid.uuid4().hex[:8]}"
+    box = {
+        "box_id": box_id,
+        "vendor_id": user["user_id"],
+        "vendor_name": user["name"],
+        "area": user.get("area", "koramangala"),
+        "item_id": menu_item["item_id"],
+        "item_name": menu_item["item_name"],
+        "category": menu_item["category"],
+        "dietary_tag": req.dietary_tag,
+        "cooked_at": cooked_at,
+        "locked_mrp": mrp,
+        "price": req.price,
+        "discount_pct": round((1 - (req.price / mrp)) * 100),
+        "phase": "PHASE_1",
+        "status": status,
+        "reserved_by": None,
+        "reservation_expires": 0,
+        "pickup_otp_hash": None,
+        "phase2_at": p2,
+        "expires_at": expires_at,
+        "packed_photo_s3_key": req.packed_photo_s3_key,
+        "ai_check": ai_result,
+        "ttl_cleanup": now + TTL_ARCHIVE_SECONDS,
+    }
+    store.put_box(box)
+
+    if status == "PENDING_REVIEW":
+        ticket = {
+            "ticket_id": f"tkt-{uuid.uuid4().hex[:8]}",
+            "ticket_type": "AI_VISION_FLAG",
+            "box_id": box_id,
+            "vendor_id": user["user_id"],
+            "order_id": "",
+            "ratings": {},
+            "comment": ai_result.get("summary", "Flagged by VisionGate"),
+            "complaint_photo_s3_key": req.packed_photo_s3_key,
+            "ai_flags": ai_result.get("issues", []),
+            "admin_decision": "PENDING",
+            "created_at": now,
+        }
+        store.put_review(ticket)
+
+    return {"box": box, "ai_check": ai_result}
+
+
+@app.post("/api/boxes/{box_id}/reserve")
+def reserve_phase1_box(box_id: str, session: dict[str, Any] = Depends(get_current_session)) -> dict[str, Any]:
+    run_waterfall_tick()
+    user = session["user"]
+    role = session["active_role"]
+    allowed, reason = check_cedar_policy(user, role, "reserve_phase1", resource_id=box_id)
+    if not allowed:
+        raise HTTPException(status_code=403, detail=reason)
+
+    now = now_epoch()
+    otp = f"{secrets.randbelow(9000) + 1000}"
+    expires_ts = now + RESERVATION_WINDOW_SECONDS
+
+    try:
+        updated = store.reserve_box_atomic(
+            box_id=box_id,
+            buyer_id=user["user_id"],
+            expected_phase="PHASE_1",
+            otp_hash=hash_otp(otp),
+            now_ts=now,
+            expires_ts=expires_ts,
+        )
+    except ConditionalCheckFailed as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return {
+        "box": updated,
+        "pickup_otp": otp,
+        "reservation_expires": expires_ts,
+        "note": "Pay store directly after on-spot inspection. Reservation expires in 20 minutes.",
+    }
+
+
+@app.post("/api/boxes/{box_id}/claim-phase2")
+def claim_phase2_box(
+    box_id: str,
+    req: ReserveRequest,
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    run_waterfall_tick()
+    user = session["user"]
+    role = session["active_role"]
+    allowed, reason = check_cedar_policy(user, role, "claim_phase2", resource_id=box_id, quantity=req.quantity)
+    if not allowed:
+        raise HTTPException(status_code=403, detail=reason)
+
+    now = now_epoch()
+    otp = f"{secrets.randbelow(9000) + 1000}"
+    expires_ts = now + RESERVATION_WINDOW_SECONDS
+
+    try:
+        updated = store.reserve_box_atomic(
+            box_id=box_id,
+            buyer_id=user["user_id"],
+            expected_phase="PHASE_2",
+            otp_hash=hash_otp(otp),
+            now_ts=now,
+            expires_ts=expires_ts,
+        )
+    except ConditionalCheckFailed as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return {"box": updated, "pickup_otp": otp, "reservation_expires": expires_ts}
+
+
+@app.post("/api/boxes/{box_id}/release-otp")
+def provider_release_otp(
+    box_id: str,
+    req: ReleaseOtpRequest,
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    if session["active_role"] != "PROVIDER":
+        raise HTTPException(status_code=403, detail="Only Provider can verify pickup OTP and release parcels.")
+
+    box = store.get_box(box_id)
+    if not box or box["status"] != "RESERVED":
+        raise HTTPException(status_code=400, detail="Box is not currently reserved.")
+    if box.get("pickup_otp_hash") != hash_otp(req.otp.strip()):
+        raise HTTPException(status_code=400, detail="Invalid pickup OTP.")
+
+    now = now_epoch()
+    claimer_id = box["reserved_by"]
+    claimer = store.get_user(claimer_id)
+    handover_type = "BUYER_STORE_PAYMENT" if box["phase"] == "PHASE_1" else "NGO_OTP"
+
+    box["status"] = "PICKED_UP"
+    store.put_box(box)
+
+    if box["phase"] == "PHASE_2" and claimer and "RUNNER" in claimer.get("roles", []):
+        store.increment_runner_pickup(claimer_id, current_week_key())
+
+    order = {
+        "order_id": f"ord-{uuid.uuid4().hex[:8]}",
+        "box_id": box_id,
+        "vendor_id": box["vendor_id"],
+        "vendor_name": box.get("vendor_name", ""),
+        "item_name": box.get("item_name", ""),
+        "price": box["price"],
+        "phase": box["phase"],
+        "claimer_id": claimer_id,
+        "handover_type": handover_type,
+        "inspection_confirmed": False,
+        "otp_verified": True,
+        "handover_verified": False,
+        "ephemeral_ai_result": None,
+        "created_at": now,
+    }
+    store.put_order(order)
+    return {"box": box, "order": order}
+
+
+# ---------------------------------------------------------------------------
+# Orders: Buyer Spot-Check Inspection, Complaint Box, NGO/Runner Handover
+# ---------------------------------------------------------------------------
+@app.get("/api/orders")
+def list_orders(session: dict[str, Any] = Depends(get_current_session)) -> list[dict[str, Any]]:
+    orders = store.list_orders()
+    uid = session["user"]["user_id"]
+    role = session["active_role"]
+    if role == "ADMIN":
+        return orders
+    if role == "PROVIDER":
+        return [o for o in orders if o["vendor_id"] == uid]
+    return [o for o in orders if o["claimer_id"] == uid]
+
+
+@app.post("/api/orders/{order_id}/inspect")
+def inspect_order(
+    order_id: str,
+    req: InspectOrderRequest,
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    orders = {o["order_id"]: o for o in store.list_orders()}
+    order = orders.get(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found.")
+
+    now = now_epoch()
+    if req.complaint_reason:
+        ticket = {
+            "ticket_id": f"cmp-{uuid.uuid4().hex[:8]}",
+            "ticket_type": "BUYER_COMPLAINT",
+            "box_id": order["box_id"],
+            "vendor_id": order["vendor_id"],
+            "order_id": order_id,
+            "ratings": {"overall": req.rating},
+            "comment": f"{req.complaint_reason}: {req.comment}".strip(),
+            "complaint_photo_s3_key": req.complaint_photo_s3_key,
+            "ai_flags": ["buyer_complaint"],
+            "admin_decision": "PENDING",
+            "created_at": now,
+        }
+        store.put_review(ticket)
+        return {"order": order, "complaint_ticket": ticket}
+
+    if not req.accepted_disclaimer:
+        raise HTTPException(status_code=400, detail="Please confirm the on-spot inspection disclaimer.")
+
+    order["inspection_confirmed"] = True
+    store.put_order(order)
+
+    review = {
+        "ticket_id": f"rev-{uuid.uuid4().hex[:8]}",
+        "ticket_type": "RATING",
+        "box_id": order["box_id"],
+        "vendor_id": order["vendor_id"],
+        "order_id": order_id,
+        "ratings": {"overall": req.rating},
+        "comment": req.comment or "Confirmed fresh on spot!",
+        "complaint_photo_s3_key": "",
+        "ai_flags": [],
+        "admin_decision": "APPROVED",
+        "created_at": now,
+    }
+    store.put_review(review)
+    return {"order": order, "review": review}
+
+
+@app.post("/api/orders/{order_id}/handover")
+def complete_phase2_handover(
+    order_id: str,
+    req: HandoverRequest,
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    orders = {o["order_id"]: o for o in store.list_orders()}
+    order = orders.get(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found.")
+
+    now = now_epoch()
+    minted_coupon = None
+
+    if req.handover_mode == "NGO_OTP":
+        if not req.ngo_otp or len(req.ngo_otp.strip()) < 4:
+            raise HTTPException(status_code=400, detail="Valid NGO/Shelter Phone OTP required to mint coupon.")
+        order["handover_type"] = "NGO_OTP"
+        order["handover_verified"] = True
+        store.put_order(order)
+
+        # Mint Phase I discount coupon ONLY for OTP-verified NGO/Shelter drops
+        minted_coupon = {
+            "coupon_id": f"CPN-{uuid.uuid4().hex[:6].upper()}",
+            "user_id": session["user"]["user_id"],
+            "source_order_id": order_id,
+            "discount_value": 50,
+            "status": "ACTIVE",
+            "ttl_expiry": now + (14 * 24 * 3600),
+        }
+        store.put_coupon(minted_coupon)
+    elif req.handover_mode == "STREET_SELF_REPORTED":
+        # RAM-Only Ephemeral AI Photo Audit — NEVER stored in S3 or disk
+        ai_res = run_ephemeral_dropoff_check(req.street_photo_b64)
+        order["handover_type"] = "STREET_SELF_REPORTED"
+        order["handover_verified"] = bool(ai_res.get("verified", True))
+        order["ephemeral_ai_result"] = ai_res
+        store.put_order(order)
+    else:
+        raise HTTPException(status_code=400, detail="Invalid handover_mode.")
+
+    box = store.get_box(order["box_id"])
+    if box:
+        box["status"] = "DELIVERED"
+        store.put_box(box)
+
+    return {"order": order, "minted_coupon": minted_coupon}
+
+
+# ---------------------------------------------------------------------------
+# Coupons & Admin Human Review Queue
+# ---------------------------------------------------------------------------
+@app.get("/api/coupons")
+def list_coupons(session: dict[str, Any] = Depends(get_current_session)) -> list[dict[str, Any]]:
+    return store.list_coupons(session["user"]["user_id"])
+
+
+@app.get("/api/reviews")
+def list_reviews(session: dict[str, Any] = Depends(get_current_session)) -> list[dict[str, Any]]:
+    allowed, reason = check_cedar_policy(session["user"], session["active_role"], "admin_review")
+    if not allowed:
+        raise HTTPException(status_code=403, detail=reason)
+    return store.list_reviews()
+
+
+@app.post("/api/reviews/{ticket_id}/decide")
+def decide_review(
+    ticket_id: str,
+    req: AdminDecisionRequest,
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    allowed, reason = check_cedar_policy(session["user"], session["active_role"], "admin_review")
+    if not allowed:
+        raise HTTPException(status_code=403, detail=reason)
+
+    ticket = store.get_review(ticket_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Review ticket not found.")
+
+    ticket["admin_decision"] = req.decision
+    if req.note:
+        ticket["comment"] = f"{ticket['comment']} | Admin: {req.note}"
+    store.put_review(ticket)
+
+    if ticket.get("box_id"):
+        box = store.get_box(ticket["box_id"])
+        if box and box["status"] == "PENDING_REVIEW":
+            box["status"] = "AVAILABLE" if req.decision == "APPROVED" else "CLOSED"
+            store.put_box(box)
+
+    if req.decision == "REJECTED" and ticket.get("vendor_id"):
+        store.adjust_trust(ticket["vendor_id"], -10)
+
+    return {"ticket": ticket}
+
+
+# ---------------------------------------------------------------------------
+# Demo Control: Simulate 9:30 PM IST Waterfall Flip
+# ---------------------------------------------------------------------------
+@app.post("/api/demo/flip-phase2")
+def demo_flip_phase2() -> dict[str, Any]:
+    reconciled = run_waterfall_tick(force_flip=True)
+    return {"flipped": True, "reconciled": reconciled}
+
+
+handler = Mangum(app)

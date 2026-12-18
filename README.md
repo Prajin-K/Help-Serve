@@ -1,49 +1,58 @@
-# Winter Hacks — AWS Hackathon Project
+# Help&Serve — 2-Phase Surplus Food Rescue & Anti-Scam Network
 
 > **Event:** Winter Hacks (Event #03 · Bharat Builds Tour) — WeMakeDevs × AWS Builder Center  
-> **Dates:** December 17 – December 20, 2026 (Thu 8:00 AM IST – Sun 12:00 AM / Midnight IST)  
-> **Event Link:** https://www.wemakedevs.org/aws/winter
+> **Dates:** December 17 – December 20, 2026  
+> **Repository:** https://github.com/Prajin-K/Ease2Eat
 
 ## Overview
 
-<!-- Replace with your project name and a 2-3 sentence pitch -->
-**Project Name:** _TBD_  
-**One-liner:** _What winter or festive problem does this solve, and who is it for?_
+**Help&Serve** is an AWS-powered, hyper-local surplus food redistribution platform tailored for India. It bridges commercial end-of-day food waste (from bakeries, cafes, and hotels) and last-mile hunger (night shelters and underserved communities) in a single **2-Phase Waterfall** loop — without handling in-app payments or escrow:
 
-## Why It Matters (Winter / Festive Theme)
+1. **Phase I (7:30 PM – 9:30 PM IST):** Verified stores list surplus boxes at a hard **60–80% discount** off locked `MenuCatalog` MRP. Students and locals reserve for 20 minutes with a single-use Pickup OTP, inspect the parcel on the spot, and pay the store directly (Cash / Store UPI).
+2. **Phase II (After 9:30 PM IST):** Unclaimed boxes automatically flip to **₹0 Free Rescue** (respecting any active 20-minute buyer reservation grace window). Verified NGOs (unlimited claims) and Volunteer Runners (Cedar-enforced quotas) deliver meals to shelters or street locations.
 
-<!-- Explain who the user is, what moment in their winter this improves, and why they'd use it this season -->
-- **Target User:** _TBD_
-- **Problem:** _TBD_
-- **Solution:** _TBD_
+## AWS & Open-Source Architecture
 
-## AWS Architecture & Tools Used
+- **Frontend:** Unified Responsive PWA (**React + Vite + Tailwind CSS**) on **AWS Amplify** with a 4-role switcher (`Provider`, `Buyer`, `NGO & Runner`, `Admin`).
+- **Identity & API:** **Amazon Cognito** (Custom Auth phone + Demo OTP `123456` fallback for India DLT SMS) + **Amazon API Gateway (HTTP API)**.
+- **Deterministic Compute & Policy:** **FastAPI (`mangum`) on AWS Lambda (512 MB+)** + embedded **AWS Cedar** (`cedarpy`) enforcing Runner quotas (`≤2` parcels/pickup, `≤4` runs/week) and NGO access.
+- **Cognitive AI Reasoning:** **Strands Agents SDK** + **Amazon Bedrock (`us.amazon.nova-lite-v1:0`)** for `VisionGate` (pre-listing freshness/packaging check) and `EphemeralDropoffCheck` (RAM-only street handover audit, zero S3 storage).
+- **Real-Time Scheduling:** **Amazon EventBridge Scheduler (`Asia/Kolkata`)** + Scheduled Lambda for the 9:30 PM IST Phase II flip and expired 20-min hold release.
+- **Data & Storage:** **Amazon DynamoDB** (atomic 1-record-per-box conditional writes) + **Amazon S3** (private presigned uploads).
 
-<!-- Judges require using AWS cloud services and/or AWS open-source tools -->
-- **AWS Cloud Services:** _e.g., Lambda, API Gateway, DynamoDB, S3, Amplify, EventBridge, Step Functions, Cognito, Transcribe, etc._
-- **AWS Open-Source Tools (if any):** _e.g., Strands Agents, SAM CLI, LocalStack, etc._
+## Running Locally
 
-## Getting Started
-
-```bash
-# Add setup and run instructions here
+### 1. Backend (FastAPI + Local In-Memory Mode)
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 
-## Demo Video & Submission
+Run backend unit tests:
+```powershell
+$env:PYTHONPATH = "backend"
+.\backend\.venv\Scripts\python.exe -m unittest discover -s backend/tests -v
+```
 
-- **Demo Video (< 3 minutes):** _Link TBD_
-- **Live Demo / Deployment URL:** _Link TBD_
+### 2. Frontend (React + Vite)
+```powershell
+cd frontend
+npm.cmd install
+npm.cmd run dev
+```
 
-## Team
+## Deploying Backend to AWS (`us-east-1`)
 
-<!-- 1 to 4 members -->
-- **Prajin K** — _Role_
+```powershell
+cd backend
+.\.venv\Scripts\sam.exe build
+.\.venv\Scripts\sam.exe deploy --guided --stack-name help-and-serve --region us-east-1 --capabilities CAPABILITY_IAM
+```
 
 ## Submission Checklist
 
-- [ ] Built during Dec 17 (8:00 AM IST) – Dec 20 (Midnight IST), 2026
-- [ ] Uses AWS cloud services and/or AWS open-source tools
-- [ ] Working end-to-end core feature
-- [ ] Demo video recorded (under 3 minutes: what it does, who it's for, where AWS fits)
-- [ ] Project writeup + public repository link ready
-- [ ] Student status verified on AWS Builder Center (mandatory; before or after submission)
+- [x] Built during Dec 17 – Dec 20, 2026
+- [x] Uses AWS cloud services (Lambda, API Gateway, DynamoDB, S3, Cognito, EventBridge, Bedrock, Amplify) & AWS open-source tools (Strands Agents, AWS Cedar, SAM CLI)
+- [x] Working end-to-end core waterfall flow + automated unit tests
+- [ ] Demo video recorded (< 3 minutes)
+- [ ] Student status verified on AWS Builder Center
