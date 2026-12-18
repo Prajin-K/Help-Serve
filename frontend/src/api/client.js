@@ -320,7 +320,7 @@ export const HelpServeAPI = {
         vendor_name: t.vendor_name || t.vendor_id || 'Partner Store',
         buyer_name: t.buyer_name || 'Buyer / System',
         vendor_trust_score: 96,
-        ai_verdict: (t.ai_flags || []).join(', ') || 'Flagged for human review',
+        ai_verdict: t.ai_verdict ? `${t.ai_verdict}${t.ai_summary ? ' - ' + t.ai_summary : ''}` : ((t.ai_flags || []).join(', ') || 'Flagged for human review'),
         packed_photo_url: FALLBACK_IMAGES.BAKERY,
         complaint_photo_url: FALLBACK_IMAGES.HOT_MEAL,
         description: t.comment,
@@ -337,7 +337,12 @@ export const HelpServeAPI = {
     });
   },
 
-  // 8. Strands AI Customer Service Care Chat + Demo Flip
+  // 8. Earned Phase I Coupons & Strands AI Care Chat
+  getCoupons: async () => {
+    if (USE_MOCK) return [];
+    return apiFetch('/api/coupons');
+  },
+
   askSupportAssistant: async (message, history = []) => {
     if (USE_MOCK) {
       return { reply: 'Hi! Help&Serve Care is online in mock mode.', engine: 'mock' };

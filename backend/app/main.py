@@ -5,6 +5,7 @@ import secrets
 import uuid
 from typing import Any
 
+import boto3
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from mangum import Mangum
@@ -12,8 +13,10 @@ from pydantic import BaseModel, Field
 
 from .cedar_authz import check_cedar_policy
 from .config import (
+    AWS_REGION,
     DEMO_OTP_CODE,
     DEMO_USERS,
+    LOCAL_MODE,
     RESERVATION_WINDOW_SECONDS,
     SHELF_LIFE_SECONDS,
     TTL_ARCHIVE_SECONDS,
@@ -173,6 +176,9 @@ def list_demo_accounts() -> list[dict[str, Any]]:
 
 @app.post("/api/auth/demo-login")
 def demo_login(req: DemoLoginRequest) -> dict[str, Any]:
+    phone = req.phone.strip()
+    if phone not in DEMO_USERS:
+        raise HTTPException(status_code=403, detail="Demo login is restricted to pre-seeded test numbers.")
     if req.otp.strip() != DEMO_OTP_CODE:
         raise HTTPException(status_code=401, detail="Invalid OTP. Use Demo OTP 123456 for test numbers.")
     user = store.get_user_by_phone(req.phone.strip())
@@ -231,27 +237,63 @@ def request_otp(req: RequestOtpRequest) -> dict[str, Any]:
         store.put_user(user)
     elif role not in user.get("roles", []):
         user["roles"].append(role)
+
+    is_demo = phone in DEMO_USERS
+    if is_demo:
+        user["otp_hash"] = hash_otp(DEMO_OTP_CODE)
+        user["otp_expires"] = now_epoch() + 600
         store.put_user(user)
+        return {
+            "sent": True,
+            "demo_mode": True,
+            "demo_otp": DEMO_OTP_CODE,
+            "phone": phone,
+            "role": role,
+            "demo_otp_hint": DEMO_OTP_CODE,
+            "message": "Demo OTP ready for test number.",
+        }
+
+    otp = f"{secrets.randbelow(900000) + 100000}"
+    user["otp_hash"] = hash_otp(otp)
+    user["otp_expires"] = now_epoch() + 600
+    store.put_user(user)
+
+    if not LOCAL_MODE:
+        sns = boto3.client("sns", region_name=AWS_REGION)
+        sns.publish(
+            PhoneNumber=phone,
+            Message=f"Your Help&Serve verification code is {otp}. Valid for 10 minutes.",
+        )
 
     return {
         "sent": True,
-        "demo_mode": phone in DEMO_USERS,
-        "demo_otp": DEMO_OTP_CODE if phone in DEMO_USERS else DEMO_OTP_CODE,
+        "demo_mode": False,
         "phone": phone,
         "role": role,
-        "demo_otp_hint": DEMO_OTP_CODE,
-        "message": "OTP sent (use Demo OTP 123456 in hackathon/sandbox mode).",
+        "message": "OTP sent to your mobile number.",
     }
 
 
 @app.post("/api/auth/verify-otp")
 def verify_otp(req: VerifyOtpRequest) -> dict[str, Any]:
     phone = _normalize_phone(req.phone)
-    if req.otp.strip() != DEMO_OTP_CODE:
-        raise HTTPException(status_code=401, detail="Invalid OTP. Use 123456 in sandbox mode.")
     user = store.get_user_by_phone(phone)
     if not user:
         raise HTTPException(status_code=404, detail="Phone number not found. Request OTP first.")
+
+    provided = req.otp.strip()
+    if phone in DEMO_USERS:
+        if provided != DEMO_OTP_CODE:
+            raise HTTPException(status_code=401, detail="Invalid Demo OTP for test number.")
+    else:
+        expected_hash = user.get("otp_hash", "")
+        otp_expires = int(user.get("otp_expires", 0))
+        if not expected_hash or otp_expires < now_epoch() or hash_otp(provided) != expected_hash:
+            raise HTTPException(status_code=401, detail="Invalid or expired OTP.")
+        user["otp_hash"] = ""
+        user["otp_expires"] = 0
+        store.put_user(user)
+
     role = req.role.upper()
     if role not in user.get("roles", []):
         raise HTTPException(status_code=403, detail=f"Account does not have role '{role}'.")

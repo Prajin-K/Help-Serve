@@ -1,7 +1,9 @@
 """Core automated tests for Help&Serve deterministic logic, Cedar quotas, and 9:30 PM grace window."""
 import unittest
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 
+from app.cognito_triggers import create_auth_challenge
 from app.config import now_epoch
 from app.db import _LOCAL, store
 from app.main import app
@@ -119,15 +121,27 @@ class HelpServeCoreTests(unittest.TestCase):
         self.assertEqual(box_after["price"], 0)
 
     def test_phone_otp_and_fssai_cedar_gate(self) -> None:
-        # 1. New hotel registers with phone + OTP
-        req = self.client.post(
-            "/api/auth/request-otp",
-            json={"phone": "9876543210", "name": "Spice Route Hotel", "role": "PROVIDER"},
-        )
+        # 1. Non-demo phone does NOT get Demo OTP 123456
+        with patch("app.main.secrets.randbelow", return_value=554321):  # 554321 + 100000 = 654321
+            req = self.client.post(
+                "/api/auth/request-otp",
+                json={"phone": "9876543210", "name": "Spice Route Hotel", "role": "PROVIDER"},
+            )
         self.assertEqual(req.status_code, 200, req.text)
-        ver = self.client.post(
+        self.assertFalse(req.json()["demo_mode"])
+        self.assertNotIn("demo_otp", req.json())
+
+        # Demo OTP 123456 must be rejected for non-demo phone
+        bad_ver = self.client.post(
             "/api/auth/verify-otp",
             json={"phone": "9876543210", "otp": "123456", "role": "PROVIDER"},
+        )
+        self.assertEqual(bad_ver.status_code, 401)
+
+        # Real generated OTP succeeds
+        ver = self.client.post(
+            "/api/auth/verify-otp",
+            json={"phone": "9876543210", "otp": "654321", "role": "PROVIDER"},
         )
         self.assertEqual(ver.status_code, 200, ver.text)
         hotel_token = ver.json()["token"]
@@ -230,7 +244,16 @@ class HelpServeCoreTests(unittest.TestCase):
         self.assertFalse(sdata["stored_in_s3"])
         self.assertIsNone(sdata["coupon_awarded"])
 
-        # Phase II NGO OTP handover mints coupon
+        # Phase II NGO OTP handover: invalid OTP must NOT mint coupon
+        bad_ngo = self.client.post(
+            "/api/phase2/handover/ngo-otp",
+            headers={"Authorization": f"Bearer {ngo_token}"},
+            json={"order_id": "box-demo-2", "otp": "0000", "coords": {"lat": 11.01, "lng": 76.95}},
+        )
+        self.assertEqual(bad_ngo.status_code, 400)
+        self.assertEqual(len(store.list_coupons("ngo-1")), 0)
+
+        # Phase II NGO OTP handover with valid OTP mints coupon
         ngo = self.client.post(
             "/api/phase2/handover/ngo-otp",
             headers={"Authorization": f"Bearer {ngo_token}"},
@@ -238,6 +261,107 @@ class HelpServeCoreTests(unittest.TestCase):
         )
         self.assertEqual(ngo.status_code, 200, ngo.text)
         self.assertIsNotNone(ngo.json()["coupon_awarded"])
+
+    def test_demo_otp_restricted_in_cognito_trigger(self) -> None:
+        demo_event = {"request": {"userAttributes": {"phone_number": "+919000000002"}}, "response": {}}
+        demo_res = create_auth_challenge(demo_event, None)
+        self.assertEqual(demo_res["response"]["privateChallengeParameters"]["answer"], "123456")
+        self.assertIn("hint", demo_res["response"]["publicChallengeParameters"])
+
+        real_event = {"request": {"userAttributes": {"phone_number": "+919811112222"}}, "response": {}}
+        real_res = create_auth_challenge(real_event, None)
+        otp = real_res["response"]["privateChallengeParameters"]["answer"]
+        self.assertEqual(len(otp), 6)
+        self.assertNotIn("hint", real_res["response"]["publicChallengeParameters"])
+
+    def test_counter_reject_triggers_dispute_audit_and_pending_review(self) -> None:
+        buyer_token = self._login("+919000000002", "BUYER")
+        res = self.client.post("/api/boxes/box-demo-1/reserve", headers={"Authorization": f"Bearer {buyer_token}"})
+        self.assertEqual(res.status_code, 200)
+
+        rej = self.client.post(
+            "/api/orders/box-demo-1/reject",
+            headers={"Authorization": f"Bearer {buyer_token}"},
+            json={
+                "category": "SPOILED_OR_STALE",
+                "description": "Box smelled sour when opened at counter",
+                "complaint_photo_s3_key": "complaint_evidence/buyer-1/cmp.jpg",
+            },
+        )
+        self.assertEqual(rej.status_code, 200, rej.text)
+        data = rej.json()
+        self.assertEqual(data["status"], "TICKET_CREATED")
+        self.assertEqual(data["ticket"]["admin_decision"], "PENDING")
+        self.assertIn("ai_verdict", data["ticket"])
+        self.assertIn("ai_audit", data)
+
+    def test_expired_box_blocks_confirm_and_handover_and_ownership(self) -> None:
+        buyer_token = self._login("+919000000002", "BUYER")
+        ngo_token = self._login("+919000000003", "NGO")
+        runner_token = self._login("+919000000004", "RUNNER")
+
+        # Ownership check: buyer reserves box-demo-1; another buyer cannot confirm it
+        res = self.client.post("/api/boxes/box-demo-1/reserve", headers={"Authorization": f"Bearer {buyer_token}"})
+        self.assertEqual(res.status_code, 200)
+
+        with patch("app.main.secrets.randbelow", return_value=111111):
+            self.client.post("/api/auth/request-otp", json={"phone": "9822223333", "role": "BUYER"})
+        other_ver = self.client.post("/api/auth/verify-otp", json={"phone": "9822223333", "otp": "211111", "role": "BUYER"})
+        other_token = other_ver.json()["token"]
+
+        wrong_owner = self.client.post(
+            "/api/orders/box-demo-1/confirm",
+            headers={"Authorization": f"Bearer {other_token}"},
+            json={"disclaimer_accepted": True},
+        )
+        self.assertEqual(wrong_owner.status_code, 403)
+
+        # Expire box-demo-1 & box-demo-2 past food-safety limit
+        for bid in ("box-demo-1", "box-demo-2"):
+            b = store.get_box(bid)
+            b["expires_at"] = now_epoch() - 60
+            b["status"] = "EXPIRED"
+            store.put_box(b)
+
+        exp_conf = self.client.post(
+            "/api/orders/box-demo-1/confirm",
+            headers={"Authorization": f"Bearer {buyer_token}"},
+            json={"disclaimer_accepted": True},
+        )
+        self.assertEqual(exp_conf.status_code, 400)
+
+        exp_ngo = self.client.post(
+            "/api/phase2/handover/ngo-otp",
+            headers={"Authorization": f"Bearer {ngo_token}"},
+            json={"order_id": "box-demo-2", "otp": "4892"},
+        )
+        self.assertEqual(exp_ngo.status_code, 400)
+
+        exp_street = self.client.post(
+            "/api/phase2/handover/street",
+            headers={"Authorization": f"Bearer {runner_token}"},
+            data={"order_id": "box-demo-2", "lat": "11.0", "lng": "76.9"},
+            files={"photo": ("street.jpg", b"jpeg-bytes", "image/jpeg")},
+        )
+        self.assertEqual(exp_street.status_code, 400)
+
+    def test_vendor_avg_rating_updates_on_verified_reviews(self) -> None:
+        buyer_token = self._login("+919000000002", "BUYER")
+        r1 = self.client.post(
+            "/api/reviews",
+            headers={"Authorization": f"Bearer {buyer_token}"},
+            json={"order_id": "ord-1", "vendor_id": "provider-1", "overall_rating": 5, "comment": "Fresh!"},
+        )
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(store.get_user("provider-1")["avg_rating"], 5.0)
+
+        r2 = self.client.post(
+            "/api/reviews",
+            headers={"Authorization": f"Bearer {buyer_token}"},
+            json={"order_id": "ord-2", "vendor_id": "provider-1", "overall_rating": 3, "comment": "Okay"},
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(store.get_user("provider-1")["avg_rating"], 4.0)
 
 
 if __name__ == "__main__":

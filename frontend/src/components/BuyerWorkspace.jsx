@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Star, Clock, AlertTriangle, CheckCircle2, Camera, ShieldAlert } from 'lucide-react';
+import { Star, Clock, AlertTriangle, CheckCircle2, Camera, ShieldAlert, Ticket } from 'lucide-react';
 import { HelpServeAPI } from '../api/client';
 
 const FILTERS = ['All', 'Pure Veg', 'Jain Option', 'Eggless'];
@@ -18,10 +18,12 @@ export default function BuyerWorkspace() {
   const [complaintCategory, setComplaintCategory] = useState('SPOILED_OR_STALE');
   const [complaintDesc, setComplaintDesc] = useState('');
   const [complaintPhoto, setComplaintPhoto] = useState(null);
+  const [coupons, setCoupons] = useState([]);
   const [toast, setToast] = useState('');
 
   function loadBoxes() {
     HelpServeAPI.getBoxes('PHASE_1').then(setBoxes).catch((e) => setToast(e.message));
+    HelpServeAPI.getCoupons().then(setCoupons).catch(() => {});
   }
 
   useEffect(() => {
@@ -273,6 +275,27 @@ export default function BuyerWorkspace() {
         </div>
       )}
 
+      {/* Earned Phase I Rescue Coupons */}
+      {coupons.filter((c) => c.status === 'ACTIVE').length > 0 && (
+        <div className="bg-emerald-50 border border-forest/20 rounded-2xl p-3 space-y-1.5">
+          <p className="text-[11px] font-extrabold text-forest flex items-center gap-1.5">
+            <Ticket className="w-3.5 h-3.5 text-tangerine" /> Your Earned Rescue Coupons
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {coupons
+              .filter((c) => c.status === 'ACTIVE')
+              .map((c) => (
+                <span
+                  key={c.coupon_id}
+                  className="text-[11px] font-bold bg-white border border-forest/20 text-espresso px-2.5 py-1 rounded-lg"
+                >
+                  {c.coupon_id} • ₹{c.discount_value} Off
+                </span>
+              ))}
+          </div>
+        </div>
+      )}
+
       {/* Dietary Filters */}
       <div className="flex gap-2 overflow-x-auto pb-1">
         {FILTERS.map((f) => (
@@ -318,6 +341,9 @@ export default function BuyerWorkspace() {
                       {t} (Vendor-declared)
                     </span>
                   ))}
+                  <span className="text-[10px] font-medium bg-oat text-espresso/70 px-2 py-0.5 rounded-md">
+                    Cooked {new Date(box.cooked_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })} IST (Vendor-declared)
+                  </span>
                 </div>
 
                 <div className="flex items-center justify-between pt-1">

@@ -7,11 +7,11 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from ..cedar_authz import check_cedar_policy
-from ..config import current_week_key, now_epoch
-from ..db import store
+from ..config import DEMO_OTP_CODE, DEMO_USERS, LOCAL_MODE, current_week_key, now_epoch
+from ..db import hash_otp, store
 from ..main_deps import get_current_session
 from ..scheduler import run_waterfall_tick
-from ..strands_agent import run_ephemeral_dropoff_check
+from ..strands_agent import run_dispute_audit, run_ephemeral_dropoff_check
 
 router = APIRouter(prefix="/api", tags=["pwa"])
 
@@ -40,7 +40,7 @@ class NgoOtpHandoverRequest(BaseModel):
 
 
 def _find_or_create_order_for_ref(ref_id: str, claimer_id: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Locate an Order by order_id or box_id, or materialize one from a RESERVED box."""
+    """Locate an Order by order_id or box_id, or materialize one from a FoodBox."""
     orders = store.list_orders()
     for o in orders:
         if o["order_id"] == ref_id or o["box_id"] == ref_id:
@@ -71,6 +71,23 @@ def _find_or_create_order_for_ref(ref_id: str, claimer_id: str) -> tuple[dict[st
     return order, box
 
 
+def _resolve_box_for_ref(ref_id: str) -> dict[str, Any] | None:
+    for o in store.list_orders():
+        if o["order_id"] == ref_id or o["box_id"] == ref_id:
+            return store.get_box(o["box_id"])
+    return store.get_box(ref_id)
+
+
+def _assert_box_food_safe(box: dict[str, Any] | None) -> None:
+    if not box:
+        raise HTTPException(status_code=404, detail="FoodBox not found.")
+    if box.get("status") == "EXPIRED" or int(box.get("expires_at", 0)) <= now_epoch():
+        raise HTTPException(
+            status_code=400,
+            detail="Food safety limit exceeded (cooked_at + shelf life expired). Handover blocked.",
+        )
+
+
 @router.post("/orders/{ref_id}/confirm")
 def confirm_counter_pickup(
     ref_id: str,
@@ -79,6 +96,12 @@ def confirm_counter_pickup(
 ) -> dict[str, Any]:
     if not req.disclaimer_accepted:
         raise HTTPException(status_code=400, detail="Spot-check inspection disclaimer must be accepted.")
+
+    box = _resolve_box_for_ref(ref_id)
+    _assert_box_food_safe(box)
+
+    if box.get("reserved_by") and box["reserved_by"] != session["user"]["user_id"]:
+        raise HTTPException(status_code=403, detail="Forbidden: this reservation belongs to another buyer.")
 
     order, box = _find_or_create_order_for_ref(ref_id, session["user"]["user_id"])
     order["inspection_confirmed"] = True
@@ -105,6 +128,14 @@ def reject_at_counter(
         box["status"] = "PENDING_REVIEW"
         store.put_box(box)
 
+    packed_key = box.get("packed_photo_s3_key", "") if box else ""
+    audit = run_dispute_audit(
+        packed_photo_s3_key=packed_key,
+        complaint_photo_s3_key=req.complaint_photo_s3_key,
+        description=req.description,
+        category=req.category or "FOOD_QUALITY_DISPUTE",
+    )
+
     ticket = {
         "ticket_id": f"T-{uuid.uuid4().hex[:6].upper()}",
         "ticket_type": req.category or "FOOD_QUALITY_DISPUTE",
@@ -115,14 +146,17 @@ def reject_at_counter(
         "order_id": order["order_id"],
         "ratings": {"overall": 1},
         "comment": req.description or "Rejected at counter during on-spot inspection.",
-        "packed_photo_s3_key": box.get("packed_photo_s3_key", "") if box else "",
+        "packed_photo_s3_key": packed_key,
         "complaint_photo_s3_key": req.complaint_photo_s3_key,
-        "ai_flags": [req.category or "counter_rejection"],
+        "ai_verdict": audit.get("verdict", "UNCLEAR"),
+        "ai_summary": audit.get("summary", ""),
+        "ai_engine": audit.get("engine", "strands-dispute-audit"),
+        "ai_flags": audit.get("flags", [req.category or "counter_rejection"]),
         "admin_decision": "PENDING",
         "created_at": now,
     }
     store.put_review(ticket)
-    return {"status": "TICKET_CREATED", "ticket_id": ticket["ticket_id"], "ticket": ticket}
+    return {"status": "TICKET_CREATED", "ticket_id": ticket["ticket_id"], "ticket": ticket, "ai_audit": audit}
 
 
 @router.post("/reviews")
@@ -145,7 +179,22 @@ def submit_verified_review(
         "created_at": now,
     }
     store.put_review(review)
-    return {"ok": True, "review": review}
+
+    # Recalculate and persist vendor avg_rating across all verified RATING reviews
+    vendor_scores = [
+        int(r["ratings"]["overall"])
+        for r in store.list_reviews()
+        if r.get("ticket_type") == "RATING"
+        and r.get("vendor_id") == req.vendor_id
+        and isinstance(r.get("ratings"), dict)
+        and "overall" in r["ratings"]
+    ]
+    vendor = store.get_user(req.vendor_id)
+    if vendor and vendor_scores:
+        vendor["avg_rating"] = round(sum(vendor_scores) / len(vendor_scores), 2)
+        store.put_user(vendor)
+
+    return {"ok": True, "review": review, "vendor_avg_rating": vendor.get("avg_rating") if vendor else None}
 
 
 @router.post("/phase2/handover/ngo-otp")
@@ -163,8 +212,17 @@ def phase2_ngo_otp_handover(
     if not allowed:
         raise HTTPException(status_code=403, detail=reason)
 
-    if not req.otp or len(req.otp.strip()) < 4:
-        raise HTTPException(status_code=400, detail="Valid NGO/Shelter Phone OTP (4–6 digits) is required.")
+    box = _resolve_box_for_ref(req.order_id)
+    _assert_box_food_safe(box)
+
+    provided_otp = req.otp.strip()
+    stored_hash = box.get("pickup_otp_hash") if box else None
+    is_demo_user = LOCAL_MODE or (user.get("phone") in DEMO_USERS)
+    otp_matches_stored = bool(stored_hash) and stored_hash == hash_otp(provided_otp)
+    otp_matches_demo = is_demo_user and provided_otp in (DEMO_OTP_CODE, "4892")
+
+    if not (otp_matches_stored or otp_matches_demo):
+        raise HTTPException(status_code=400, detail="Invalid NGO/Shelter OTP. Coupon cannot be minted.")
 
     order, box = _find_or_create_order_for_ref(req.order_id, user["user_id"])
     now = now_epoch()
@@ -219,6 +277,9 @@ async def phase2_street_handover_multipart(
     allowed, reason = check_cedar_policy(user, role, "claim_phase2", resource_id=order_id, quantity=1)
     if not allowed:
         raise HTTPException(status_code=403, detail=reason)
+
+    box = _resolve_box_for_ref(order_id)
+    _assert_box_food_safe(box)
 
     photo_bytes = await photo.read()
     if not photo_bytes:

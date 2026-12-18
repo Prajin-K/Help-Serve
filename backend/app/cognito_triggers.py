@@ -1,5 +1,8 @@
-"""Amazon Cognito Custom Auth Challenge Triggers (Phone + Demo OTP Fallback)."""
-from .config import DEMO_OTP_CODE, DEMO_USERS
+"""Amazon Cognito Custom Auth Challenge Triggers (Phone + Demo OTP for Test Numbers Only)."""
+import secrets
+import boto3
+
+from .config import AWS_REGION, DEMO_OTP_CODE, DEMO_USERS, LOCAL_MODE
 
 
 def define_auth_challenge(event, context):
@@ -25,15 +28,30 @@ def define_auth_challenge(event, context):
 
 def create_auth_challenge(event, context):
     phone = event["request"]["userAttributes"].get("phone_number", "")
-    otp = DEMO_OTP_CODE if phone in DEMO_USERS else DEMO_OTP_CODE
-    event["response"]["publicChallengeParameters"] = {"phone": phone, "hint": "Use Demo OTP 123456"}
+    if phone in DEMO_USERS:
+        otp = DEMO_OTP_CODE
+        event["response"]["publicChallengeParameters"] = {
+            "phone": phone,
+            "hint": "Use Demo OTP 123456",
+        }
+        event["response"]["challengeMetadata"] = "DEMO_OTP_CHALLENGE"
+    else:
+        otp = f"{secrets.randbelow(900000) + 100000}"
+        event["response"]["publicChallengeParameters"] = {"phone": phone}
+        event["response"]["challengeMetadata"] = "SMS_OTP_CHALLENGE"
+        if not LOCAL_MODE:
+            sns = boto3.client("sns", region_name=AWS_REGION)
+            sns.publish(
+                PhoneNumber=phone,
+                Message=f"Your Help&Serve verification code is {otp}. Valid for 10 minutes.",
+            )
+
     event["response"]["privateChallengeParameters"] = {"answer": otp}
-    event["response"]["challengeMetadata"] = "DEMO_OTP_CHALLENGE"
     return event
 
 
 def verify_auth_challenge(event, context):
-    expected = event["request"]["privateChallengeParameters"].get("answer", DEMO_OTP_CODE)
+    expected = event["request"]["privateChallengeParameters"].get("answer", "")
     provided = event["request"].get("challengeAnswer", "")
-    event["response"]["answerCorrect"] = str(provided).strip() == str(expected).strip()
+    event["response"]["answerCorrect"] = bool(expected) and str(provided).strip() == str(expected).strip()
     return event

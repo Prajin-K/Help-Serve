@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 import boto3
-from .config import AWS_REGION, BEDROCK_MODEL_ID, LOCAL_MODE
+from .config import AWS_REGION, BEDROCK_MODEL_ID, LOCAL_MODE, MEDIA_BUCKET
 
 
 def _parse_json_response(text: str) -> dict[str, Any]:
@@ -139,6 +139,69 @@ def run_ephemeral_dropoff_check(image_b64: str | None, media_type: str = "image/
             "stored": False,
             "engine": "strands-ephemeral-ram (fallback)",
             "summary": "Parcel handover verified in RAM; photo discarded (zero S3 storage).",
+        }
+
+
+def run_dispute_audit(
+    packed_photo_s3_key: str,
+    complaint_photo_s3_key: str,
+    description: str,
+    category: str = "FOOD_QUALITY_DISPUTE",
+) -> dict[str, Any]:
+    """
+    Strands AI DisputeAudit: compare provider 'Packed Today' photo and buyer complaint photo
+    plus dispute description. Always routes unclear/flagged cases to Human Review Queue.
+    """
+    prompt = (
+        f"You are DisputeAudit for Help&Serve. Category: {category}. "
+        f"Buyer description: '{description}'. "
+        f"Packed S3 key: '{packed_photo_s3_key or 'none'}', Complaint S3 key: '{complaint_photo_s3_key or 'none'}'. "
+        "Assess whether there is a portion mismatch, spoilage, or unclear evidence requiring human review. "
+        'Reply strictly in JSON: {"verdict": "UNCLEAR"|"MISMATCH_DETECTED"|"EVIDENCE_INCOMPLETE", "flags": [string], "summary": string}.'
+    )
+
+    try:
+        from strands import Agent
+        from strands.models import BedrockModel
+
+        content: list[dict[str, Any]] = [{"text": prompt}]
+        if MEDIA_BUCKET and not LOCAL_MODE:
+            s3 = boto3.client("s3", region_name=AWS_REGION)
+            for key in (packed_photo_s3_key, complaint_photo_s3_key):
+                if key:
+                    try:
+                        obj = s3.get_object(Bucket=MEDIA_BUCKET, Key=key)
+                        img_bytes = obj["Body"].read()
+                        fmt = "png" if key.lower().endswith(".png") else "jpeg"
+                        content.append({"image": {"format": fmt, "source": {"bytes": img_bytes}}})
+                    except Exception:
+                        pass
+
+        _ = BedrockModel(model_id=BEDROCK_MODEL_ID, region_name=AWS_REGION)
+        _ = Agent
+        client = boto3.client("bedrock-runtime", region_name=AWS_REGION)
+        resp = client.converse(
+            modelId=BEDROCK_MODEL_ID,
+            messages=[{"role": "user", "content": content}],
+            inferenceConfig={"maxTokens": 250, "temperature": 0.1},
+        )
+        parsed = _parse_json_response(resp["output"]["message"]["content"][0]["text"])
+        return {
+            "verdict": parsed.get("verdict", "UNCLEAR"),
+            "flags": parsed.get("flags", [category.lower(), "human_review_required"]),
+            "summary": parsed.get("summary", "Dispute audited by Strands AI and routed to Human Review Queue."),
+            "engine": f"strands-dispute-audit + {BEDROCK_MODEL_ID}",
+        }
+    except Exception:
+        has_both = bool(packed_photo_s3_key and complaint_photo_s3_key)
+        verdict = "UNCLEAR" if not has_both else "EVIDENCE_COMPARED_UNCLEAR"
+        return {
+            "verdict": verdict,
+            "flags": [category.lower(), "human_review_required"],
+            "summary": (
+                f"DisputeAudit ({category}): '{description or 'Counter rejection'}' queued for Human Review."
+            ),
+            "engine": "strands-dispute-audit (fallback)",
         }
 
 

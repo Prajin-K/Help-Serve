@@ -147,6 +147,12 @@ Resources:
     Properties:
       CodeUri: .
       Handler: app.cognito_triggers.create_auth_challenge
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: "*"
 
   VerifyAuthChallengeFunction:
     Type: AWS::Serverless::Function
