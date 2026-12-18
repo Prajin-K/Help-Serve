@@ -4,6 +4,7 @@ import hmac
 import hashlib
 import json
 import os
+import re
 import secrets
 import uuid
 from typing import Any
@@ -89,6 +90,38 @@ class DemoLoginRequest(BaseModel):
     phone: str
     otp: str = DEMO_OTP_CODE
     role: str | None = None
+
+
+class RequestOtpRequest(BaseModel):
+    phone: str = Field(description="Phone number e.g. +919876543210")
+    name: str = ""
+    role: str = Field(default="BUYER", description="BUYER | PROVIDER | NGO | RUNNER")
+    area: str = "koramangala"
+
+
+class VerifyOtpRequest(BaseModel):
+    phone: str
+    otp: str
+    role: str = "BUYER"
+
+
+class ProviderOnboardRequest(BaseModel):
+    store_name: str
+    area: str = "koramangala"
+    fssai_number: str = Field(description="14-digit FSSAI registration number")
+    fssai_doc_s3_key: str = ""
+    menu_scan_s3_key: str = ""
+    initial_item_name: str = "Surplus Winter Combo Box"
+    initial_item_category: str = "HOT_MEAL"
+    initial_item_mrp: int = Field(default=300, ge=50, le=5000)
+    initial_item_dietary: str = "Pure Veg"
+
+
+class NgoOnboardRequest(BaseModel):
+    org_name: str
+    area: str = "koramangala"
+    ngo_license_id: str
+    ngo_doc_s3_key: str = ""
 
 
 class PresignRequest(BaseModel):
@@ -183,6 +216,161 @@ def demo_login(req: DemoLoginRequest) -> dict[str, Any]:
 
     token = _sign_token({"user_id": user["user_id"], "active_role": active_role, "iat": now_epoch()})
     return {"token": token, "active_role": active_role, "user": user}
+
+
+def _normalize_phone(phone: str) -> str:
+    cleaned = re.sub(r"[\s\-()]", "", phone.strip())
+    if re.fullmatch(r"\d{10}", cleaned):
+        cleaned = f"+91{cleaned}"
+    if not re.fullmatch(r"\+\d{10,15}", cleaned):
+        raise HTTPException(status_code=400, detail="Enter a valid phone number (e.g., +919876543210 or 10-digit mobile).")
+    return cleaned
+
+
+@app.post("/api/auth/request-otp")
+def request_otp(req: RequestOtpRequest) -> dict[str, Any]:
+    """Register or initiate Phone + OTP sign-in (uses Demo OTP 123456 until India DLT SMS is enabled)."""
+    phone = _normalize_phone(req.phone)
+    role = req.role.upper()
+    if role not in ("BUYER", "PROVIDER", "NGO", "RUNNER"):
+        raise HTTPException(status_code=400, detail="Self-registration allowed for BUYER, PROVIDER, NGO, or RUNNER.")
+
+    user = store.get_user_by_phone(phone)
+    if not user:
+        is_verified = role in ("BUYER", "RUNNER")
+        user = {
+            "user_id": f"{role.lower()}-{uuid.uuid4().hex[:6]}",
+            "name": req.name.strip() or f"{role.title()} ({phone[-4:]})",
+            "phone": phone,
+            "roles": [role],
+            "area": req.area.strip() or "koramangala",
+            "fssai_or_ngo_license": "",
+            "fssai_verified": is_verified,
+            "trust_score": 85,
+            "avg_rating": 5.0,
+            "weekly_pickup_count": 0,
+            "week_key": current_week_key(),
+            "status": "ACTIVE" if is_verified else "PENDING",
+        }
+        store.put_user(user)
+    elif role not in user.get("roles", []):
+        user["roles"].append(role)
+        store.put_user(user)
+
+    return {
+        "sent": True,
+        "phone": phone,
+        "role": role,
+        "demo_otp_hint": DEMO_OTP_CODE,
+        "message": "OTP sent (use Demo OTP 123456 in hackathon/sandbox mode).",
+    }
+
+
+@app.post("/api/auth/verify-otp")
+def verify_otp(req: VerifyOtpRequest) -> dict[str, Any]:
+    phone = _normalize_phone(req.phone)
+    if req.otp.strip() != DEMO_OTP_CODE:
+        raise HTTPException(status_code=401, detail="Invalid OTP. Use 123456 in sandbox mode.")
+    user = store.get_user_by_phone(phone)
+    if not user:
+        raise HTTPException(status_code=404, detail="Phone number not found. Request OTP first.")
+    role = req.role.upper()
+    if role not in user.get("roles", []):
+        raise HTTPException(status_code=403, detail=f"Account does not have role '{role}'.")
+    token = _sign_token({"user_id": user["user_id"], "active_role": role, "iat": now_epoch()})
+    return {"token": token, "active_role": role, "user": user}
+
+
+@app.get("/api/me")
+def get_me(session: dict[str, Any] = Depends(get_current_session)) -> dict[str, Any]:
+    return {"user": session["user"], "active_role": session["active_role"]}
+
+
+# ---------------------------------------------------------------------------
+# Provider & NGO Onboarding (FSSAI / NGO License Gate)
+# ---------------------------------------------------------------------------
+@app.post("/api/providers/onboard")
+def onboard_provider(
+    req: ProviderOnboardRequest,
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    if session["active_role"] != "PROVIDER":
+        raise HTTPException(status_code=403, detail="Only Provider accounts can submit FSSAI onboarding.")
+
+    fssai_clean = re.sub(r"\s+", "", req.fssai_number)
+    if not re.fullmatch(r"\d{14}", fssai_clean):
+        raise HTTPException(status_code=400, detail="FSSAI Registration ID must be exactly 14 digits.")
+
+    user = session["user"]
+    user["name"] = req.store_name.strip()
+    user["area"] = req.area.strip()
+    user["fssai_or_ngo_license"] = f"FSSAI-{fssai_clean}"
+    user["fssai_verified"] = False
+    user["status"] = "PENDING"
+    store.put_user(user)
+
+    menu_item = {
+        "vendor_id": user["user_id"],
+        "item_id": f"menu-{uuid.uuid4().hex[:6]}",
+        "item_name": req.initial_item_name.strip(),
+        "category": req.initial_item_category,
+        "locked_mrp": req.initial_item_mrp,
+        "dietary_tag": req.initial_item_dietary,
+        "menu_scan_s3_key": req.menu_scan_s3_key,
+    }
+    store.put_menu_item(menu_item)
+
+    now = now_epoch()
+    ticket = {
+        "ticket_id": f"fssai-{uuid.uuid4().hex[:8]}",
+        "ticket_type": "FSSAI_ONBOARDING",
+        "box_id": "",
+        "vendor_id": user["user_id"],
+        "order_id": "",
+        "ratings": {},
+        "comment": f"Store '{user['name']}' submitted FSSAI-{fssai_clean} & menu item '{menu_item['item_name']}' (MRP ₹{menu_item['locked_mrp']}).",
+        "complaint_photo_s3_key": req.fssai_doc_s3_key or req.menu_scan_s3_key,
+        "ai_flags": ["fssai_pending_review"],
+        "admin_decision": "PENDING",
+        "created_at": now,
+    }
+    store.put_review(ticket)
+    return {"user": user, "menu_item": menu_item, "review_ticket": ticket}
+
+
+@app.post("/api/ngos/onboard")
+def onboard_ngo(
+    req: NgoOnboardRequest,
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    if session["active_role"] != "NGO":
+        raise HTTPException(status_code=403, detail="Only NGO accounts can submit NGO license onboarding.")
+    if len(req.ngo_license_id.strip()) < 5:
+        raise HTTPException(status_code=400, detail="Provide a valid NGO registration/license ID.")
+
+    user = session["user"]
+    user["name"] = req.org_name.strip()
+    user["area"] = req.area.strip()
+    user["fssai_or_ngo_license"] = req.ngo_license_id.strip()
+    user["fssai_verified"] = False
+    user["status"] = "PENDING"
+    store.put_user(user)
+
+    ticket = {
+        "ticket_id": f"ngo-{uuid.uuid4().hex[:8]}",
+        "ticket_type": "NGO_ONBOARDING",
+        "box_id": "",
+        "vendor_id": user["user_id"],
+        "order_id": "",
+        "ratings": {},
+        "comment": f"NGO '{user['name']}' submitted license '{user['fssai_or_ngo_license']}' for verification.",
+        "complaint_photo_s3_key": req.ngo_doc_s3_key,
+        "ai_flags": ["ngo_pending_review"],
+        "admin_decision": "PENDING",
+        "created_at": now_epoch(),
+    }
+    store.put_review(ticket)
+    return {"user": user, "review_ticket": ticket}
 
 
 # ---------------------------------------------------------------------------
@@ -567,13 +755,24 @@ def decide_review(
         ticket["comment"] = f"{ticket['comment']} | Admin: {req.note}"
     store.put_review(ticket)
 
+    if ticket.get("ticket_type") in ("FSSAI_ONBOARDING", "NGO_ONBOARDING") and ticket.get("vendor_id"):
+        applicant = store.get_user(ticket["vendor_id"])
+        if applicant:
+            if req.decision == "APPROVED":
+                applicant["fssai_verified"] = True
+                applicant["status"] = "ACTIVE"
+            else:
+                applicant["fssai_verified"] = False
+                applicant["status"] = "SUSPENDED"
+            store.put_user(applicant)
+
     if ticket.get("box_id"):
         box = store.get_box(ticket["box_id"])
         if box and box["status"] == "PENDING_REVIEW":
             box["status"] = "AVAILABLE" if req.decision == "APPROVED" else "CLOSED"
             store.put_box(box)
 
-    if req.decision == "REJECTED" and ticket.get("vendor_id"):
+    if req.decision == "REJECTED" and ticket.get("vendor_id") and ticket.get("ticket_type") not in ("FSSAI_ONBOARDING", "NGO_ONBOARDING"):
         store.adjust_trust(ticket["vendor_id"], -10)
 
     return {"ticket": ticket}

@@ -254,8 +254,7 @@ class Store:
         if self.local:
             return [deepcopy(m) for m in _LOCAL.menu if m["vendor_id"] == vendor_id]
         resp = self._menu.query(KeyConditionExpression="vendor_id = :v", ExpressionAttributeValues={":v": vendor_id})
-        items = [_from_dynamo(x) for x in resp.get("Items", [])]
-        return items or deepcopy(SEED_MENU)
+        return [_from_dynamo(x) for x in resp.get("Items", [])]
 
     def get_menu_item(self, vendor_id: str, item_id: str) -> dict[str, Any] | None:
         if self.local:
@@ -266,6 +265,13 @@ class Store:
         resp = self._menu.get_item(Key={"vendor_id": vendor_id, "item_id": item_id})
         item = resp.get("Item")
         return _from_dynamo(item) if item else None
+
+    def put_menu_item(self, item: dict[str, Any]) -> None:
+        if self.local:
+            _LOCAL.menu = [m for m in _LOCAL.menu if not (m["vendor_id"] == item["vendor_id"] and m["item_id"] == item["item_id"])]
+            _LOCAL.menu.append(deepcopy(item))
+            return
+        self._menu.put_item(Item=_to_dynamo(item))
 
     # --- FoodBoxes ---
     def list_boxes(self) -> list[dict[str, Any]]:

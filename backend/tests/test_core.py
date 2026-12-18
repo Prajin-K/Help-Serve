@@ -118,6 +118,66 @@ class HelpServeCoreTests(unittest.TestCase):
         self.assertEqual(box_after["phase"], "PHASE_2")
         self.assertEqual(box_after["price"], 0)
 
+    def test_phone_otp_and_fssai_cedar_gate(self) -> None:
+        # 1. New hotel registers with phone + OTP
+        req = self.client.post(
+            "/api/auth/request-otp",
+            json={"phone": "9876543210", "name": "Spice Route Hotel", "role": "PROVIDER"},
+        )
+        self.assertEqual(req.status_code, 200, req.text)
+        ver = self.client.post(
+            "/api/auth/verify-otp",
+            json={"phone": "9876543210", "otp": "123456", "role": "PROVIDER"},
+        )
+        self.assertEqual(ver.status_code, 200, ver.text)
+        hotel_token = ver.json()["token"]
+        self.assertFalse(ver.json()["user"]["fssai_verified"])
+
+        # 2. Submit 14-digit FSSAI onboarding
+        onb = self.client.post(
+            "/api/providers/onboard",
+            headers={"Authorization": f"Bearer {hotel_token}"},
+            json={
+                "store_name": "Spice Route Hotel",
+                "area": "indiranagar",
+                "fssai_number": "21226000999888",
+                "initial_item_name": "Veg Biryani Dinner Box",
+                "initial_item_category": "HOT_MEAL",
+                "initial_item_mrp": 300,
+                "initial_item_dietary": "Pure Veg",
+            },
+        )
+        self.assertEqual(onb.status_code, 200, onb.text)
+        item_id = onb.json()["menu_item"]["item_id"]
+        ticket_id = onb.json()["review_ticket"]["ticket_id"]
+
+        # 3. Listing BEFORE Admin approval must be denied by Cedar
+        blocked = self.client.post(
+            "/api/boxes",
+            headers={"Authorization": f"Bearer {hotel_token}"},
+            json={"item_id": item_id, "price": 90, "dietary_tag": "Pure Veg", "cooked_hours_ago": 1},
+        )
+        self.assertEqual(blocked.status_code, 403)
+        self.assertIn("FSSAI", blocked.json()["detail"])
+
+        # 4. Admin approves FSSAI onboarding
+        admin_token = self._login("+919000000005", "ADMIN")
+        dec = self.client.post(
+            f"/api/reviews/{ticket_id}/decide",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={"decision": "APPROVED"},
+        )
+        self.assertEqual(dec.status_code, 200, dec.text)
+
+        # 5. Hotel can now list boxes!
+        ok = self.client.post(
+            "/api/boxes",
+            headers={"Authorization": f"Bearer {hotel_token}"},
+            json={"item_id": item_id, "price": 90, "dietary_tag": "Pure Veg", "cooked_hours_ago": 1},
+        )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(ok.json()["box"]["status"], "AVAILABLE")
+
 
 if __name__ == "__main__":
     unittest.main()

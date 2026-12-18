@@ -25,3 +25,23 @@ export function fileToBase64(file) {
     reader.readAsDataURL(file);
   });
 }
+
+export async function uploadToPresignedS3(token, purpose, file) {
+  if (!file) return '';
+  const presign = await apiRequest('/api/uploads/presign', {
+    method: 'POST',
+    token,
+    body: { purpose, filename: file.name || `${purpose}.jpg`, content_type: file.type || 'image/jpeg' },
+  });
+  if (presign.upload_url) {
+    const putRes = await fetch(presign.upload_url, {
+      method: 'PUT',
+      headers: { 'Content-Type': file.type || 'image/jpeg' },
+      body: file,
+    });
+    if (!putRes.ok) {
+      throw new Error('Failed to upload image directly to S3.');
+    }
+  }
+  return presign.s3_key;
+}

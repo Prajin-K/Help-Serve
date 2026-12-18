@@ -28,14 +28,15 @@ permit(
     context.quantity <= 2
 };
 
-// Providers can list boxes when ACTIVE
+// Providers can list boxes ONLY when ACTIVE and FSSAI-verified
 permit(
     principal,
     action == Action::"list_box",
     resource
 ) when {
     principal.role == "PROVIDER" &&
-    principal.status == "ACTIVE"
+    principal.status == "ACTIVE" &&
+    principal.verified == true
 };
 
 // Buyers can reserve Phase I boxes when ACTIVE and trust >= 40
@@ -104,6 +105,8 @@ def check_cedar_policy(
     if result.allowed:
         return True, "Allowed by AWS Cedar policy"
 
+    if active_role == "PROVIDER" and (not bool(user.get("fssai_verified", False)) or user.get("status") != "ACTIVE"):
+        return False, "Cedar Policy Denied: Store must complete 14-digit FSSAI verification & Admin approval before listing food."
     if active_role == "RUNNER" and int(user.get("weekly_pickup_count", 0)) >= 4:
         return False, "Cedar Quota Exceeded: Volunteer Runners are capped at 4 runs/week."
     if active_role == "RUNNER" and quantity > 2:
