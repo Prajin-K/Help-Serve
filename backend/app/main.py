@@ -27,7 +27,7 @@ from .config import (
 )
 from .db import ConditionalCheckFailed, hash_otp, store
 from .scheduler import run_waterfall_tick
-from .strands_agent import run_ephemeral_dropoff_check, run_vision_gate
+from .strands_agent import run_ephemeral_dropoff_check, run_support_agent, run_vision_gate
 
 TOKEN_SECRET = os.getenv("DEMO_TOKEN_SECRET", "help-and-serve-hackathon-secret-2026")
 
@@ -166,6 +166,11 @@ class HandoverRequest(BaseModel):
 class AdminDecisionRequest(BaseModel):
     decision: str = Field(description="APPROVED | REJECTED")
     note: str = ""
+
+
+class AssistantChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=1000)
+    history: list[dict[str, str]] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -776,6 +781,32 @@ def decide_review(
         store.adjust_trust(ticket["vendor_id"], -10)
 
     return {"ticket": ticket}
+
+
+# ---------------------------------------------------------------------------
+# AI Customer Service Assistant (Strands Agents + Bedrock)
+# ---------------------------------------------------------------------------
+@app.post("/api/assistant/chat")
+def assistant_chat(
+    req: AssistantChatRequest,
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    run_waterfall_tick()
+    uid = session["user"]["user_id"]
+    role = session["active_role"]
+    boxes = store.list_boxes()
+    all_orders = store.list_orders()
+    user_orders = [o for o in all_orders if o["claimer_id"] == uid or o["vendor_id"] == uid]
+    coupons = store.list_coupons(uid)
+    return run_support_agent(
+        message=req.message.strip(),
+        user=session["user"],
+        active_role=role,
+        boxes=boxes,
+        orders=user_orders,
+        coupons=coupons,
+        history=req.history,
+    )
 
 
 # ---------------------------------------------------------------------------

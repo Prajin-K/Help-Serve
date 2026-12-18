@@ -17,6 +17,9 @@ import {
   Lock,
   Upload,
   X,
+  MessageCircle,
+  Send,
+  Bot,
 } from 'lucide-react';
 import { apiRequest, fileToBase64, uploadToPresignedS3 } from './api';
 
@@ -81,6 +84,18 @@ export default function App() {
   const [ngoOtpInput, setNgoOtpInput] = useState('7788');
   const [streetPhotoB64, setStreetPhotoB64] = useState('');
   const [runnerQty, setRunnerQty] = useState(1);
+
+  // AI Customer Service Assistant state
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatMessages, setChatMessages] = useState([
+    {
+      sender: 'bot',
+      text: 'Hi! I am Help&Serve Care (powered by Strands Agents + Amazon Bedrock). Ask me about live food boxes, FSSAI verification, Pickup OTPs, or Cedar quotas!',
+      engine: 'strands-agents',
+    },
+  ]);
 
   const notify = (msg, type = 'info') => {
     setToast({ msg, type });
@@ -387,6 +402,38 @@ export default function App() {
       setLoading(false);
     }
   }
+
+  async function handleSendChat(customText = null) {
+    const text = (customText ?? chatInput).trim();
+    if (!text || !session?.token || chatBusy) return;
+    const nextHistory = [...chatMessages, { sender: 'user', text }];
+    setChatMessages(nextHistory);
+    if (!customText) setChatInput('');
+    setChatBusy(true);
+    try {
+      const res = await apiRequest('/api/assistant/chat', {
+        method: 'POST',
+        token: session.token,
+        body: {
+          message: text,
+          history: nextHistory.slice(-6).map((m) => ({ sender: m.sender, text: m.text })),
+        },
+      });
+      setChatMessages((prev) => [...prev, { sender: 'bot', text: res.reply, engine: res.engine }]);
+    } catch (err) {
+      setChatMessages((prev) => [...prev, { sender: 'bot', text: `Sorry, I hit an error: ${err.message}`, engine: 'error' }]);
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
+  const quickPromptsByRole = {
+    PROVIDER: ['Why is listing locked?', 'What price range can I set?', 'How do I verify Pickup OTP?'],
+    BUYER: ['What boxes are available now?', 'How do I pay & inspect?', 'What if food looks spoiled?'],
+    NGO: ['Are there free Phase II boxes?', 'How do NGO OTP handovers work?'],
+    RUNNER: ['What is my Cedar weekly quota?', 'Is street drop photo stored?', 'How do I earn ₹50 coupons?'],
+    ADMIN: ['What goes into the Review Queue?'],
+  };
 
   const role = session?.active_role;
   const user = session?.user;
@@ -1165,6 +1212,90 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* Floating Help&Serve Care AI Customer Service Widget */}
+      <div className="fixed bottom-18 md:bottom-5 right-4 z-40 flex flex-col items-end gap-2">
+        {chatOpen && (
+          <div className="w-80 sm:w-96 rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[70vh]">
+            <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Bot className="w-4 h-4 text-emerald-400" />
+                <div>
+                  <p className="text-xs font-bold text-white">Help&amp;Serve Care AI</p>
+                  <p className="text-[10px] text-emerald-400">Strands Agents + Bedrock Nova · {role}</p>
+                </div>
+              </div>
+              <button onClick={() => setChatOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 space-y-2.5 overflow-y-auto flex-1 text-xs">
+              {chatMessages.map((m, idx) => (
+                <div key={idx} className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  <div
+                    className={`max-w-[85%] rounded-xl px-3 py-2 leading-relaxed ${
+                      m.sender === 'user'
+                        ? 'bg-emerald-500 text-slate-950 font-medium'
+                        : 'bg-slate-800 text-slate-100 border border-slate-700'
+                    }`}
+                  >
+                    <p className="whitespace-pre-wrap">{m.text}</p>
+                    {m.engine && m.sender === 'bot' && (
+                      <p className="text-[9px] text-slate-400 mt-1">{m.engine}</p>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {chatBusy && (
+                <div className="text-[11px] text-slate-400 italic px-1">Help&amp;Serve Care is checking live data...</div>
+              )}
+            </div>
+
+            <div className="px-3 pb-2 flex flex-wrap gap-1.5">
+              {(quickPromptsByRole[role] || quickPromptsByRole.BUYER).map((q) => (
+                <button
+                  key={q}
+                  onClick={() => handleSendChat(q)}
+                  className="text-[10px] px-2 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 cursor-pointer"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSendChat();
+              }}
+              className="p-2.5 border-t border-slate-800 bg-slate-950 flex gap-2"
+            >
+              <input
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="Ask anything about Help&Serve..."
+                className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+              />
+              <button
+                type="submit"
+                disabled={chatBusy}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          </div>
+        )}
+
+        <button
+          onClick={() => setChatOpen((o) => !o)}
+          className="px-4 py-2.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-lg flex items-center gap-2 cursor-pointer"
+        >
+          <MessageCircle className="w-4 h-4" />
+          {chatOpen ? 'Close AI Help' : 'AI Support'}
+        </button>
+      </div>
 
       {/* Mobile Bottom Nav (Play-Store / PWA UX) */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 border-t border-slate-800 bg-slate-900/95 backdrop-blur flex justify-around py-2 z-30">

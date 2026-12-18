@@ -178,6 +178,18 @@ class HelpServeCoreTests(unittest.TestCase):
         self.assertEqual(ok.status_code, 200, ok.text)
         self.assertEqual(ok.json()["box"]["status"], "AVAILABLE")
 
+    def test_ai_support_assistant(self) -> None:
+        buyer_token = self._login("+919000000002", "BUYER")
+        resp = self.client.post(
+            "/api/assistant/chat",
+            headers={"Authorization": f"Bearer {buyer_token}"},
+            json={"message": "What food boxes are available right now?", "history": []},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        data = resp.json()
+        self.assertIn("reply", data)
+        self.assertIn("Sourdough", data["reply"])
+
 
 if __name__ == "__main__":
     unittest.main()

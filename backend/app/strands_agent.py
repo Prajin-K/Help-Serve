@@ -140,3 +140,129 @@ def run_ephemeral_dropoff_check(image_b64: str | None, media_type: str = "image/
             "engine": "strands-ephemeral-ram (fallback)",
             "summary": "Parcel handover verified in RAM; photo discarded (zero S3 storage).",
         }
+
+
+def run_support_agent(
+    message: str,
+    user: dict[str, Any],
+    active_role: str,
+    boxes: list[dict[str, Any]],
+    orders: list[dict[str, Any]],
+    coupons: list[dict[str, Any]],
+    history: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """
+    Role-aware Customer Service AI Agent powered by Strands Agents SDK + Amazon Bedrock.
+    Uses @tool bindings over live DynamoDB state (boxes, orders, verification, Cedar quotas).
+    """
+    available_p1 = [b for b in boxes if b["status"] == "AVAILABLE" and b["phase"] == "PHASE_1"]
+    available_p2 = [b for b in boxes if b["status"] == "AVAILABLE" and b["phase"] == "PHASE_2"]
+
+    system_prompt = (
+        "You are Help&Serve Care, the friendly, concise customer service AI assistant for Help&Serve "
+        "(a 2-phase surplus food rescue app in India). Help users according to their active role.\n"
+        "Core rules you must state accurately:\n"
+        "- Phase I (7:30-9:30 PM IST): 60-80% off locked MenuCatalog MRP. Buyer reserves for 20 min, inspects open parcel at store, and pays store directly (Cash/Store UPI — zero in-app payment).\n"
+        "- Phase II (After 9:30 PM IST): Unclaimed boxes flip to Rs 0 Free Rescue (active 20-min buyer holds stay locked until expiry).\n"
+        "- Store FSSAI Gate: Hotels/bakeries must submit 14-digit FSSAI ID + menu card and get Admin approval before AWS Cedar lets them list food.\n"
+        "- Quotas: Volunteer Runners are capped by AWS Cedar at <=2 parcels/pickup and <=4 runs/week (trust >=60). Verified NGOs have unlimited claims.\n"
+        "- Handovers: NGO Phone OTP handover mints a Rs 50 Phase I coupon; Street/homeless drop uses RAM-only AI photo verification (never stored in S3, no coupons).\n"
+        "Keep answers concise (2-5 short sentences or bullet points) and use the tools when checking live boxes or account status."
+    )
+
+    try:
+        from strands import Agent, tool
+        from strands.models import BedrockModel
+
+        @tool
+        def get_live_food_boxes(phase: str = "ALL", dietary_tag: str = "ALL") -> str:
+            """Return currently available surplus food boxes filtered by phase (PHASE_1, PHASE_2, ALL) and dietary_tag."""
+            matches = [
+                b for b in boxes
+                if b["status"] == "AVAILABLE"
+                and (phase == "ALL" or b["phase"] == phase)
+                and (dietary_tag == "ALL" or b["dietary_tag"].lower() == dietary_tag.lower())
+            ]
+            if not matches:
+                return "No available boxes match that filter right now."
+            return json.dumps(
+                [
+                    {
+                        "box_id": b["box_id"],
+                        "item": b["item_name"],
+                        "store": b.get("vendor_name", ""),
+                        "phase": b["phase"],
+                        "price_inr": b["price"],
+                        "mrp_inr": b["locked_mrp"],
+                        "dietary": b["dietary_tag"],
+                    }
+                    for b in matches[:8]
+                ]
+            )
+
+        @tool
+        def get_my_account_status() -> str:
+            """Return the signed-in user's role, FSSAI verification status, trust score, weekly runs, orders, and coupons."""
+            return json.dumps(
+                {
+                    "name": user.get("name"),
+                    "role": active_role,
+                    "status": user.get("status"),
+                    "fssai_or_ngo_verified": bool(user.get("fssai_verified")),
+                    "license": user.get("fssai_or_ngo_license", ""),
+                    "trust_score": user.get("trust_score"),
+                    "weekly_pickup_count": user.get("weekly_pickup_count", 0),
+                    "active_orders_count": len(orders),
+                    "coupons": [c["coupon_id"] for c in coupons],
+                }
+            )
+
+        recent_ctx = ""
+        if history:
+            recent_ctx = "\nRecent chat:\n" + "\n".join(
+                f"{m.get('sender', 'user')}: {m.get('text', '')}" for m in history[-4:]
+            )
+
+        model = BedrockModel(model_id=BEDROCK_MODEL_ID, region_name=AWS_REGION)
+        agent = Agent(
+            model=model,
+            system_prompt=system_prompt,
+            tools=[get_live_food_boxes, get_my_account_status],
+        )
+        reply = str(agent(f"[Active Role: {active_role}]{recent_ctx}\nUser: {message}")).strip()
+        return {"reply": reply, "engine": f"strands-agents + {BEDROCK_MODEL_ID}"}
+    except Exception:
+        # Grounded deterministic support fallback using live DB state
+        q = message.lower()
+        if any(k in q for k in ("fssai", "verify", "blocked", "list", "sell", "menu", "price")):
+            if active_role == "PROVIDER" and not user.get("fssai_verified"):
+                reply = (
+                    f"Your store ({user.get('name')}) currently has status '{user.get('status')}' and is locked by AWS Cedar. "
+                    "Submit your 14-digit FSSAI Registration Number + menu item MRP in the Store Verification card, then wait for Admin approval."
+                )
+            else:
+                reply = (
+                    "Verified stores can list boxes at 60–80% off their locked MenuCatalog MRP (e.g., 20–40% of MRP). "
+                    "Hot meals have a 4-hour cooked_at safety limit and bakery items have a 12-hour limit."
+                )
+        elif any(k in q for k in ("available", "box", "food", "veg", "jain", "eggless", "free", "phase")):
+            p1_txt = ", ".join(f"{b['item_name']} (₹{b['price']}, {b['dietary_tag']})" for b in available_p1[:3]) or "none right now"
+            p2_txt = ", ".join(f"{b['item_name']} (₹0 FREE, {b['dietary_tag']})" for b in available_p2[:3]) or "none right now"
+            reply = f"Live boxes right now — Phase I (60–80% off): {p1_txt}. Phase II (₹0 Free Rescue): {p2_txt}."
+        elif any(k in q for k in ("pay", "upi", "inspect", "spoil", "complaint", "refund")):
+            reply = (
+                "Help&Serve takes ₹0 in-app payment. Reserve a box for 20 minutes to get a Pickup OTP, inspect the open parcel at the store, "
+                "then pay the store directly (Cash or Store UPI). If anything looks spoiled, raise a Complaint Box ticket before leaving."
+            )
+        elif any(k in q for k in ("quota", "runner", "ngo", "coupon", "photo", "street", "homeless")):
+            reply = (
+                f"Volunteer Runners are capped by AWS Cedar at ≤2 parcels/pickup and ≤4 runs/week (you have {user.get('weekly_pickup_count', 0)}/4 this week). "
+                "Verified NGOs have unlimited claims. NGO Phone OTP handovers mint a ₹50 Phase I coupon; street handover photos are checked in RAM only and never saved to S3."
+            )
+        else:
+            reply = (
+                f"Hi {user.get('name')}! You're signed in as {active_role}. Right now there are {len(available_p1)} Phase I discounted box(es) "
+                f"and {len(available_p2)} Phase II ₹0 rescue box(es) available. Ask me about available food, FSSAI verification, Pickup OTPs, or Cedar quotas!"
+            )
+
+        return {"reply": reply, "engine": "strands-care-fallback"}
