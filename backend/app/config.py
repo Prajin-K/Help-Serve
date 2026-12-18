@@ -5,8 +5,8 @@ from zoneinfo import ZoneInfo
 IST = ZoneInfo("Asia/Kolkata")
 
 LOCAL_MODE = os.getenv("LOCAL_MODE", "true").lower() == "true"
-AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
-BEDROCK_MODEL_ID = os.getenv("BEDROCK_MODEL_ID", "us.amazon.nova-lite-v1:0")
+AWS_REGION = os.getenv("AWS_REGION", "ap-southeast-2")
+BEDROCK_MODEL_ID = os.getenv("BEDROCK_MODEL_ID", "amazon.nova-lite-v1:0")
 
 USERS_TABLE = os.getenv("USERS_TABLE", "HelpServeUsers")
 MENU_TABLE = os.getenv("MENU_TABLE", "HelpServeMenuCatalog")

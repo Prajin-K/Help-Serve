@@ -19,9 +19,7 @@ Globals:
         COUPONS_TABLE: !Ref CouponsTable
         REVIEWS_TABLE: !Ref ReviewsTable
         MEDIA_BUCKET: !Ref MediaBucket
-        USER_POOL_ID: !Ref UserPool
-        USER_POOL_CLIENT_ID: !Ref UserPoolClient
-        BEDROCK_MODEL_ID: us.amazon.nova-lite-v1:0
+        BEDROCK_MODEL_ID: amazon.nova-lite-v1:0
         LOCAL_MODE: "false"
 
 Resources:
@@ -161,7 +159,6 @@ Resources:
     Properties:
       UserPoolName: help-and-serve-users
       UsernameAttributes: [phone_number]
-      AutoVerifiedAttributes: [phone_number]
       Schema:
         - Name: phone_number
           AttributeDataType: String
@@ -224,6 +221,10 @@ Resources:
       CodeUri: .
       Handler: app.main.handler
       MemorySize: 512
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref UserPool
+          USER_POOL_CLIENT_ID: !Ref UserPoolClient
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref UsersTable

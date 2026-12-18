@@ -16,6 +16,8 @@ credentials.json
 
 # AWS / IaC
 .aws-sam/
+.build_lambda/
+.build_template.yaml
 samconfig.toml
 cdk.out/
 .serverless/
