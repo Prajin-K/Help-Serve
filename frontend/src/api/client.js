@@ -132,6 +132,9 @@ export const HelpServeAPI = {
 
   // 3. Hardened S3 Presigned POST Upload (<=5MB, 60s expiry, never street handover photos)
   uploadToS3: async (file, purpose) => {
+    if (file.size > 5 * 1024 * 1024) {
+      throw new Error('File must be 5 MB or smaller.');
+    }
     const contentType = file.type || 'image/jpeg';
     const presign = await apiFetch('/api/uploads/presign', {
       method: 'POST',
@@ -139,6 +142,7 @@ export const HelpServeAPI = {
         filename: file.name || `${purpose}.jpg`,
         content_type: contentType,
         purpose,
+        file_size_bytes: Math.max(1, file.size || 1024),
       }),
     });
 

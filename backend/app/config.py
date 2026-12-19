@@ -46,7 +46,7 @@ MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
 PRESIGN_EXPIRY_SECONDS = 60
 TTL_ARCHIVE_SECONDS = 48 * 3600
 
-ALLOWED_UPLOAD_CONTENT_TYPES = ("image/jpeg", "image/png", "image/webp")
+ALLOWED_UPLOAD_CONTENT_TYPES = ("image/jpeg", "image/png", "image/webp", "application/pdf")
 
 SHELF_LIFE_SECONDS = {
     "HOT_MEAL": 4 * 3600,

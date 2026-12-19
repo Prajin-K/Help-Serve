@@ -103,14 +103,16 @@ class ProviderApplicationRequest(StrictModel):
     cuisine: str = Field(default="Bakery & Cafe", max_length=80)
     address: str = Field(default="", max_length=200)
     area: str = Field(min_length=2, max_length=100)
-    lat: float = Field(ge=-90.0, le=90.0)
-    lng: float = Field(ge=-180.0, le=180.0)
+    lat: float = Field(default=11.0168, ge=-90.0, le=90.0)
+    lng: float = Field(default=76.9558, ge=-180.0, le=180.0)
     fssai_number: str = Field(min_length=14, max_length=20)
     fssai_doc_s3_key: str = Field(default="", max_length=300)
+    store_photo_url: str = Field(default="", max_length=500)
+    store_photo_s3_key: str = Field(default="", max_length=300)
     menu_scan_s3_key: str = Field(default="", max_length=300)
-    initial_item_name: str = Field(min_length=2, max_length=120)
-    initial_item_category: str = Field(default="HOT_MEAL", pattern="^(HOT_MEAL|BAKERY)$")
-    initial_item_mrp: int = Field(ge=50, le=10000)
+    initial_item_name: str = Field(default="Daily Surplus Box", min_length=2, max_length=120)
+    initial_item_category: str = Field(default="BAKERY", pattern="^(HOT_MEAL|BAKERY)$")
+    initial_item_mrp: int = Field(default=300, ge=50, le=10000)
     initial_item_dietary: str = Field(default="Pure Veg", pattern="^(Pure Veg|Jain|Eggless|Non-Veg)$")
 
 
@@ -122,7 +124,9 @@ class NgoApplicationRequest(StrictModel):
 
 
 class PresignRequest(StrictModel):
-    purpose: str = Field(pattern="^(food_photo|menu_scan|fssai_doc|ngo_doc|complaint_evidence)$")
+    purpose: str = Field(
+        pattern="^(food_photo|packed_today|menu_scan|fssai_doc|fssai_license|store_photo|ngo_doc|ngo_license|complaint_evidence)$"
+    )
     filename: str = Field(min_length=1, max_length=120)
     content_type: str = Field(default="image/jpeg", max_length=40)
     file_size_bytes: int = Field(default=1024, ge=1, le=MAX_UPLOAD_BYTES)
@@ -374,6 +378,10 @@ def apply_provider(
     user["lat"] = req.lat
     user["lng"] = req.lng
     user["fssai_or_ngo_license"] = f"FSSAI-{fssai_clean}"
+    user["fssai_doc_s3_key"] = req.fssai_doc_s3_key
+    user["store_photo_s3_key"] = req.store_photo_s3_key
+    if req.store_photo_url or req.store_photo_s3_key:
+        user["store_image_url"] = req.store_photo_url or req.store_photo_s3_key
     user["fssai_verified"] = False
     user["status"] = "PENDING_APPROVAL"
     store.put_user(user)
@@ -398,7 +406,9 @@ def apply_provider(
         "order_id": "",
         "ratings": {},
         "comment": f"Store '{user['name']}' ({user['area']}) applied with FSSAI-{fssai_clean} & menu '{menu_item['item_name']}' (MRP ₹{menu_item['locked_mrp']}).",
-        "complaint_photo_s3_key": req.fssai_doc_s3_key or req.menu_scan_s3_key,
+        "complaint_photo_s3_key": req.fssai_doc_s3_key or req.store_photo_s3_key or req.menu_scan_s3_key,
+        "fssai_doc_s3_key": req.fssai_doc_s3_key,
+        "store_photo_s3_key": req.store_photo_s3_key,
         "ai_flags": ["fssai_pending_owner_approval"],
         "admin_decision": "PENDING",
         "created_at": now_epoch(),

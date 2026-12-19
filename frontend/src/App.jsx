@@ -48,6 +48,8 @@ export default function App() {
   const [guestTab, setGuestTab] = useState('EXPLORE'); // EXPLORE | SHELTERS
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authPrompt, setAuthPrompt] = useState('');
+  const [authInitialTab, setAuthInitialTab] = useState('USER');
+  const [authInitialSubMode, setAuthInitialSubMode] = useState('REGISTER');
   const [cognitoGroups, setCognitoGroups] = useState([]);
   const [bootstrapping, setBootstrapping] = useState(Boolean(getAuthToken()));
   const [countdown, setCountdown] = useState(getISTCountdown());
@@ -56,6 +58,7 @@ export default function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [onboardTab, setOnboardTab] = useState('STATUS'); // STATUS | PROVIDER | NGO
   const [pendingOnboardTab, setPendingOnboardTab] = useState(null);
+  const [globalNotice, setGlobalNotice] = useState('');
   const [onboardMsg, setOnboardMsg] = useState('');
   const [legalSection, setLegalSection] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -215,9 +218,16 @@ export default function App() {
     }
   }
 
-  function openAuthPrompt(message = '', targetOnboardTab = null) {
+  function openAuthPrompt(
+    message = '',
+    targetOnboardTab = null,
+    roleTab = 'USER',
+    subMode = 'REGISTER'
+  ) {
     setAuthPrompt(message);
     setPendingOnboardTab(targetOnboardTab);
+    setAuthInitialTab(roleTab);
+    setAuthInitialSubMode(subMode);
     setAuthModalOpen(true);
   }
 
@@ -288,13 +298,18 @@ export default function App() {
     return (
       <SplashAuth
         authPrompt={authPrompt}
+        initialRoleTab={authInitialTab}
+        initialSubMode={authInitialSubMode}
         onBackToExplore={() => setAuthModalOpen(false)}
-        onAuthenticated={({ user: u, activeRole, cognitoGroups: grps }) => {
+        onAuthenticated={({ user: u, activeRole, cognitoGroups: grps, notice }) => {
           setUser(u);
           setCognitoGroups(grps || []);
           setRole(activeRole === 'NGO' || activeRole === 'RUNNER' ? 'NGO_RUNNER' : activeRole || 'BUYER');
           setAuthModalOpen(false);
           setAuthPrompt('');
+          if (notice) {
+            setGlobalNotice(notice);
+          }
           if (pendingOnboardTab) {
             setOnboardTab(pendingOnboardTab);
             setAccountOpen(true);
@@ -367,14 +382,16 @@ export default function App() {
               onRequireAuth={openAuthPrompt}
               onOpenPartnerModal={() =>
                 openAuthPrompt(
-                  'Sign in with Mobile OTP to register your bakery or cafe with FSSAI.',
-                  'PROVIDER'
+                  'Register your Store Owner account with Mobile OTP & 14-digit FSSAI.',
+                  null,
+                  'PROVIDER',
+                  'REGISTER'
                 )
               }
             />
           ) : (
             <PublicSheltersView
-              onRequireAuth={(msg) => openAuthPrompt(msg, 'NGO')}
+              onRequireAuth={(msg) => openAuthPrompt(msg, null, 'NGO', 'REGISTER')}
             />
           )}
         </main>
@@ -462,6 +479,14 @@ export default function App() {
       </div>
 
       <main className="flex-1 p-4 pb-20">
+        {globalNotice && (
+          <div className="mb-3 bg-emerald-50 border border-forest/20 text-forest text-xs font-semibold px-3 py-2.5 rounded-xl flex items-center justify-between gap-2">
+            <span>{globalNotice}</span>
+            <button onClick={() => setGlobalNotice('')} className="text-forest/60 hover:text-forest">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         {role === 'BUYER' && <BuyerWorkspace onOpenPartnerModal={() => { setOnboardTab('PROVIDER'); setAccountOpen(true); }} />}
         {role === 'PROVIDER' && <ProviderWorkspace user={user} />}
         {role === 'NGO_RUNNER' && <NgoRunnerWorkspace user={user} />}
