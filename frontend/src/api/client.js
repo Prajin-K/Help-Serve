@@ -1,4 +1,9 @@
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/+$/, '');
+const PROD_API_URL = 'https://3bzkhpc0x5.execute-api.ap-southeast-2.amazonaws.com';
+const API_BASE = (
+  import.meta.env.VITE_API_BASE_URL ||
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.DEV ? 'http://localhost:8000' : PROD_API_URL)
+).replace(/\/+$/, '');
 
 let authToken = localStorage.getItem('hs_token') || '';
 
