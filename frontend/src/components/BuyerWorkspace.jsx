@@ -12,6 +12,9 @@ import {
   Leaf,
   Package,
   X,
+  ArrowLeft,
+  ChevronRight,
+  Store,
 } from 'lucide-react';
 import { HelpServeAPI } from '../api/client';
 
@@ -21,6 +24,7 @@ export default function BuyerWorkspace() {
   const [tab, setTab] = useState('EXPLORE'); // EXPLORE | ORDERS
   const [boxes, setBoxes] = useState([]);
   const [filter, setFilter] = useState('All');
+  const [selectedVendorId, setSelectedVendorId] = useState(null);
   const [activeOrder, setActiveOrder] = useState(null);
   const [secondsLeft, setSecondsLeft] = useState(1200);
   const [inspected, setInspected] = useState(false);
@@ -431,25 +435,169 @@ export default function BuyerWorkspace() {
             ))}
           </div>
 
-          {/* Drop Cards */}
-          {filtered.length === 0 ? (
-            <div className="bg-white rounded-2xl p-6 text-center text-xs text-espresso/60 border border-amber-900/10">
-              No Phase I boxes available right now. Try switching filter or check Phase II after 9:30 PM IST.
-            </div>
-          ) : (
-            filtered.map((box) => {
-              const discountPct = Math.round(((box.locked_mrp - box.price) / box.locked_mrp) * 100);
-              const isFollowed = followedVendors.includes(box.vendor_id);
+          {/* Store-First Swiggy-Style Feed OR Inside Selected Store Menu */}
+          {(() => {
+            const storeMap = new Map();
+            for (const box of filtered) {
+              const vid = box.vendor_id || box.vendor_name;
+              if (!storeMap.has(vid)) {
+                storeMap.set(vid, {
+                  vendor_id: vid,
+                  vendor_name: box.vendor_name,
+                  area: box.area || 'Peelamedu, Coimbatore',
+                  rating: box.rating,
+                  review_count: box.review_count,
+                  image_url: box.image_url,
+                  boxes: [],
+                  minPrice: box.price,
+                  maxDiscountPct: Math.round(((box.locked_mrp - box.price) / box.locked_mrp) * 100),
+                  dietary_tags: new Set(),
+                });
+              }
+              const s = storeMap.get(vid);
+              s.boxes.push(box);
+              s.minPrice = Math.min(s.minPrice, box.price);
+              s.maxDiscountPct = Math.max(
+                s.maxDiscountPct,
+                Math.round(((box.locked_mrp - box.price) / box.locked_mrp) * 100)
+              );
+              (box.dietary_tags || []).forEach((t) => s.dietary_tags.add(t));
+            }
+            const stores = Array.from(storeMap.values());
+            const activeStore = selectedVendorId ? storeMap.get(selectedVendorId) : null;
+
+            if (filtered.length === 0) {
               return (
-                <div key={box.box_id} className="bg-white rounded-2xl overflow-hidden shadow-sm border border-amber-900/10">
+                <div className="bg-white rounded-2xl p-6 text-center text-xs text-espresso/60 border border-amber-900/10">
+                  No Phase I boxes available right now. Try switching filter or check Phase II after 9:30 PM IST.
+                </div>
+              );
+            }
+
+            if (activeStore) {
+              const isFollowed = followedVendors.includes(activeStore.vendor_id);
+              return (
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedVendorId(null)}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-espresso bg-cream hover:bg-amber-100 px-3 py-1.5 rounded-full"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" /> Back to Cafes &amp; Bakeries
+                  </button>
+
+                  {/* Store Header Banner */}
+                  <div className="bg-white rounded-2xl p-4 border border-amber-900/10 shadow-sm space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="font-extrabold text-base text-espresso flex items-center gap-1.5">
+                          <Store className="w-4 h-4 text-tangerine" /> {activeStore.vendor_name}
+                        </h3>
+                        <p className="text-[11px] text-espresso/60">
+                          {activeStore.area} • {activeStore.boxes.length} surplus box(es) available
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenReviews(activeStore.vendor_id)}
+                          className="inline-flex items-center gap-1 text-xs font-bold bg-cream hover:bg-amber-100 px-2 py-1 rounded-lg"
+                        >
+                          <Star className="w-3 h-3 text-amber-500 fill-amber-500" /> {activeStore.rating}
+                          <span className="text-[10px] text-espresso/60">({activeStore.review_count})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleFollow(activeStore.vendor_id)}
+                          className={`text-[10px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1 ${
+                            isFollowed ? 'bg-tangerine text-white' : 'bg-oat text-espresso border border-amber-900/15'
+                          }`}
+                        >
+                          <Heart className={`w-3 h-3 ${isFollowed ? 'fill-current' : ''}`} />
+                          {isFollowed ? 'Following' : 'Follow'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Individual Surplus Food Boxes Inside This Store */}
+                  {activeStore.boxes.map((box) => {
+                    const discountPct = Math.round(((box.locked_mrp - box.price) / box.locked_mrp) * 100);
+                    return (
+                      <div key={box.box_id} className="bg-white rounded-2xl overflow-hidden shadow-sm border border-amber-900/10">
+                        <div className="relative">
+                          <img src={box.image_url} alt={box.title} className="w-full h-36 object-cover" />
+                          <span className="absolute top-2.5 left-2.5 text-[10px] font-extrabold bg-espresso/85 text-white px-2.5 py-1 rounded-full">
+                            {box.box_type === 'MYSTERY' ? 'Mystery Bag' : 'Transparent Box'}
+                          </span>
+                        </div>
+
+                        <div className="p-4 space-y-2.5">
+                          <h4 className="font-bold text-sm text-espresso">{box.title}</h4>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {(box.dietary_tags || []).map((t) => (
+                              <span key={t} className="text-[10px] font-semibold bg-emerald-50 text-forest px-2 py-0.5 rounded-md">
+                                {t} (Vendor-declared)
+                              </span>
+                            ))}
+                            {(box.allergens || []).map((a) => (
+                              <span key={a} className="text-[10px] font-semibold bg-amber-50 text-amber-800 px-2 py-0.5 rounded-md">
+                                {a} (Vendor-declared)
+                              </span>
+                            ))}
+                            <span className="text-[10px] font-medium bg-oat text-espresso/70 px-2 py-0.5 rounded-md">
+                              Cooked {new Date(box.cooked_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })} IST (Vendor-declared)
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between pt-1">
+                            <div className="flex items-baseline gap-2">
+                              <span className="text-xl font-extrabold text-tangerine">₹{box.price}</span>
+                              <span className="text-xs line-through text-espresso/45">MRP ₹{box.locked_mrp}</span>
+                            </div>
+                            <span className="text-[11px] font-bold bg-orange-100 text-tangerine px-2 py-0.5 rounded-md">
+                              {discountPct}% OFF
+                            </span>
+                          </div>
+
+                          <button
+                            onClick={() => handleReserve(box)}
+                            className="w-full bg-tangerine hover:bg-orange-600 text-white font-bold py-2.5 rounded-xl text-sm shadow-sm transition"
+                          >
+                            Reserve for ₹0 (Inspect &amp; Pay at Counter)
+                          </button>
+                          <p className="text-[10px] text-center text-espresso/55">
+                            Held for 20 mins • Pay store directly after spot-checking
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            }
+
+            // Store Directory Cards (First Screen — tap a Cafe/Bakery to see its available food)
+            return stores.map((st) => {
+              const isFollowed = followedVendors.includes(st.vendor_id);
+              return (
+                <div
+                  key={st.vendor_id}
+                  onClick={() => setSelectedVendorId(st.vendor_id)}
+                  className="bg-white rounded-2xl overflow-hidden shadow-sm border border-amber-900/10 cursor-pointer hover:border-tangerine/50 transition"
+                >
                   <div className="relative">
-                    <img src={box.image_url} alt={box.title} className="w-full h-40 object-cover" />
-                    <span className="absolute top-2.5 left-2.5 text-[10px] font-extrabold bg-espresso/85 text-white px-2.5 py-1 rounded-full">
-                      {box.box_type === 'MYSTERY' ? 'Mystery Bag' : 'Transparent Box'}
+                    <img src={st.image_url} alt={st.vendor_name} className="w-full h-40 object-cover" />
+                    <span className="absolute top-2.5 left-2.5 text-[10px] font-extrabold bg-forest text-white px-2.5 py-1 rounded-full">
+                      {st.boxes.length} {st.boxes.length === 1 ? 'Box' : 'Boxes'} Available
                     </span>
                     <button
                       type="button"
-                      onClick={() => handleToggleFollow(box.vendor_id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleFollow(st.vendor_id);
+                      }}
                       className={`absolute top-2.5 right-2.5 text-[10px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1 shadow-sm ${
                         isFollowed ? 'bg-tangerine text-white' : 'bg-white/95 text-espresso'
                       }`}
@@ -462,60 +610,48 @@ export default function BuyerWorkspace() {
                   <div className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <h3 className="font-bold text-sm text-espresso">{box.vendor_name}</h3>
-                        <p className="text-xs text-espresso/75">{box.title}</p>
+                        <h3 className="font-extrabold text-base text-espresso">{st.vendor_name}</h3>
+                        <p className="text-xs text-espresso/65">{st.area}</p>
                       </div>
                       <button
                         type="button"
-                        onClick={() => handleOpenReviews(box.vendor_id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenReviews(st.vendor_id);
+                        }}
                         className="inline-flex items-center gap-1 text-xs font-bold bg-cream hover:bg-amber-100 px-2 py-1 rounded-lg"
                         title="View verified reviews"
                       >
-                        <Star className="w-3 h-3 text-amber-500 fill-amber-500" /> {box.rating}
-                        <span className="text-[10px] text-espresso/60">({box.review_count})</span>
+                        <Star className="w-3 h-3 text-amber-500 fill-amber-500" /> {st.rating}
+                        <span className="text-[10px] text-espresso/60">({st.review_count})</span>
                       </button>
                     </div>
 
                     <div className="flex flex-wrap gap-1.5">
-                      {(box.dietary_tags || []).map((t) => (
+                      {Array.from(st.dietary_tags).map((t) => (
                         <span key={t} className="text-[10px] font-semibold bg-emerald-50 text-forest px-2 py-0.5 rounded-md">
                           {t} (Vendor-declared)
                         </span>
                       ))}
-                      {(box.allergens || []).map((a) => (
-                        <span key={a} className="text-[10px] font-semibold bg-amber-50 text-amber-800 px-2 py-0.5 rounded-md">
-                          {a} (Vendor-declared)
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1 border-t border-amber-900/10">
+                      <div>
+                        <span className="text-xs text-espresso/60">Starting from </span>
+                        <span className="text-lg font-extrabold text-tangerine">₹{st.minPrice}</span>
+                        <span className="ml-2 text-[10px] font-bold bg-orange-100 text-tangerine px-2 py-0.5 rounded-md">
+                          Up to {st.maxDiscountPct}% OFF
                         </span>
-                      ))}
-                      <span className="text-[10px] font-medium bg-oat text-espresso/70 px-2 py-0.5 rounded-md">
-                        Cooked {new Date(box.cooked_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })} IST (Vendor-declared)
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between pt-1">
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-xl font-extrabold text-tangerine">₹{box.price}</span>
-                        <span className="text-xs line-through text-espresso/45">MRP ₹{box.locked_mrp}</span>
                       </div>
-                      <span className="text-[11px] font-bold bg-orange-100 text-tangerine px-2 py-0.5 rounded-md">
-                        {discountPct}% OFF
+                      <span className="inline-flex items-center gap-1 text-xs font-extrabold text-tangerine">
+                        View Menu <ChevronRight className="w-4 h-4" />
                       </span>
                     </div>
-
-                    <button
-                      onClick={() => handleReserve(box)}
-                      className="w-full bg-tangerine hover:bg-orange-600 text-white font-bold py-2.5 rounded-xl text-sm shadow-sm transition"
-                    >
-                      Reserve for ₹0 (Inspect &amp; Pay at Counter)
-                    </button>
-                    <p className="text-[10px] text-center text-espresso/55">
-                      Held for 20 mins • Pay store directly after spot-checking
-                    </p>
                   </div>
                 </div>
               );
-            })
-          )}
+            });
+          })()}
         </>
       ) : (
         /* MY ORDERS & COUPONS TAB */
