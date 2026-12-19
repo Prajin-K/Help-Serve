@@ -34,6 +34,8 @@ DEMO_USERS = {
         "phone": "+919000000001",
         "roles": ["PROVIDER"],
         "area": "Peelamedu, Coimbatore",
+        "lat": 11.0283,
+        "lng": 77.0273,
         "fssai_or_ngo_license": "FSSAI-21226000194821",
         "fssai_verified": True,
         "trust_score": 96,

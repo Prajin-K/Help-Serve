@@ -434,6 +434,8 @@ def list_boxes(phase: str | None = None, dietary_tag: str | None = None) -> dict
         v = vendor_cache[vid] or {}
         b["vendor_rating"] = v.get("avg_rating", 4.8)
         b["vendor_review_count"] = int(v.get("review_count", 0))
+        b["vendor_lat"] = b.get("vendor_lat") or v.get("lat", 11.0283)
+        b["vendor_lng"] = b.get("vendor_lng") or v.get("lng", 77.0273)
         b.setdefault("box_type", "TRANSPARENT")
         b.setdefault("allergens", [])
 

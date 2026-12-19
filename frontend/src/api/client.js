@@ -210,6 +210,8 @@ export const HelpServeAPI = {
         allergens: b.allergens || [],
         rating: b.vendor_rating ?? 4.8,
         review_count: b.vendor_review_count ?? 0,
+        vendor_lat: b.vendor_lat ?? 11.0283,
+        vendor_lng: b.vendor_lng ?? 77.0273,
         distance_km: 1.2,
         shelter_name: 'Asha Night Shelter',
         cooked_at: new Date((b.cooked_at || 0) * 1000).toISOString(),

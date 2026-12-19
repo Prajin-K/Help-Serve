@@ -1,12 +1,24 @@
 import React, { useState, useEffect } from 'react';
-import { MapPin, Navigation, KeyRound, Camera, Award } from 'lucide-react';
+import { MapPin, Navigation, KeyRound, Camera, Award, ExternalLink } from 'lucide-react';
 import { HelpServeAPI } from '../api/client';
+
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 10) / 10;
+}
 
 export default function NgoRunnerWorkspace({ user }) {
   const [freeBoxes, setFreeBoxes] = useState([]);
   const [selectedBox, setSelectedBox] = useState(null);
   const [shelters, setShelters] = useState([]);
   const [selectedShelterId, setSelectedShelterId] = useState('shelter-1');
+  const [mapView, setMapView] = useState('ROUTE'); // ROUTE | GPS_TO_SHELTER | SHELTER_PIN
   const [showNeedEditor, setShowNeedEditor] = useState(false);
   const [editMealsNeeded, setEditMealsNeeded] = useState(18);
   const [mode, setMode] = useState('NGO_OTP');
@@ -40,14 +52,38 @@ export default function NgoRunnerWorkspace({ user }) {
 
   const selectedShelter = shelters.find((s) => s.shelter_id === selectedShelterId) || shelters[0];
 
+  const pickupLat = selectedBox?.vendor_lat ?? 11.0283;
+  const pickupLng = selectedBox?.vendor_lng ?? 77.0273;
+  const destLat = selectedShelter?.lat ?? 11.0245;
+  const destLng = selectedShelter?.lng ?? 77.0028;
+
+  const originLat = mapView === 'GPS_TO_SHELTER' && coords ? coords.lat : pickupLat;
+  const originLng = mapView === 'GPS_TO_SHELTER' && coords ? coords.lng : pickupLng;
+
+  const routeDistanceKm = haversineKm(originLat, originLng, destLat, destLng);
+
+  const googleMapsEmbedUrl =
+    mapView === 'SHELTER_PIN'
+      ? `https://maps.google.com/maps?q=${destLat},${destLng}&z=15&output=embed`
+      : `https://maps.google.com/maps?saddr=${originLat},${originLng}&daddr=${destLat},${destLng}&output=embed`;
+
+  const googleMapsNavUrl = `https://www.google.com/maps/dir/?api=1&origin=${originLat},${originLng}&destination=${destLat},${destLng}&travelmode=two-wheeler`;
+
   function captureGps() {
     if (!navigator.geolocation) {
       setCoords({ lat: 11.0168, lng: 76.9558 });
+      setMapView('GPS_TO_SHELTER');
       return;
     }
     navigator.geolocation.getCurrentPosition(
-      (pos) => setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      () => setCoords({ lat: 11.0168, lng: 76.9558 })
+      (pos) => {
+        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setMapView('GPS_TO_SHELTER');
+      },
+      () => {
+        setCoords({ lat: 11.0168, lng: 76.9558 });
+        setMapView('GPS_TO_SHELTER');
+      }
     );
   }
 
@@ -118,12 +154,12 @@ export default function NgoRunnerWorkspace({ user }) {
         </div>
       </div>
 
-      {/* Dark-Mode Route Map & Hunger-Hotspot Pins Card */}
+      {/* Live Google Maps Rescue Route & Hunger-Hotspot Pins Card */}
       <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-3 shadow-md">
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold text-amber-300">Phase II • ₹0 Free Rescue</span>
-          <span className="text-[11px] text-slate-300">
-            {selectedBox?.distance_km ?? 1.2} km away
+          <span className="text-[11px] text-emerald-300 font-semibold">
+            {routeDistanceKm} km route
           </span>
         </div>
 
@@ -141,18 +177,64 @@ export default function NgoRunnerWorkspace({ user }) {
           </select>
         )}
 
-        <div className="bg-slate-800/90 rounded-xl p-3 border border-slate-700 space-y-2">
-          <div className="flex items-center gap-2 text-xs">
-            <MapPin className="w-4 h-4 text-tangerine" />
-            <span className="font-semibold">{selectedBox?.vendor_name || 'No active Phase II store yet'}</span>
+        {/* Map View Mode Pills */}
+        <div className="grid grid-cols-3 gap-1 bg-slate-800 p-1 rounded-xl text-[10px] font-bold">
+          <button
+            type="button"
+            onClick={() => setMapView('ROUTE')}
+            className={`py-1.5 rounded-lg transition ${mapView === 'ROUTE' ? 'bg-tangerine text-white' : 'text-slate-300'}`}
+          >
+            Store → Shelter
+          </button>
+          <button
+            type="button"
+            onClick={() => (coords ? setMapView('GPS_TO_SHELTER') : captureGps())}
+            className={`py-1.5 rounded-lg transition ${mapView === 'GPS_TO_SHELTER' ? 'bg-tangerine text-white' : 'text-slate-300'}`}
+          >
+            My GPS → Drop
+          </button>
+          <button
+            type="button"
+            onClick={() => setMapView('SHELTER_PIN')}
+            className={`py-1.5 rounded-lg transition ${mapView === 'SHELTER_PIN' ? 'bg-tangerine text-white' : 'text-slate-300'}`}
+          >
+            Shelter Pin
+          </button>
+        </div>
+
+        {/* Embedded Real Google Map */}
+        <div className="rounded-xl overflow-hidden border border-slate-700 bg-slate-800">
+          <iframe
+            title="Help&Serve Google Maps Rescue Route"
+            src={googleMapsEmbedUrl}
+            className="w-full h-56 border-0"
+            loading="lazy"
+            referrerPolicy="no-referrer-when-downgrade"
+          />
+        </div>
+
+        {/* Route Summary + Open in Google Maps */}
+        <div className="bg-slate-800/80 rounded-xl p-2.5 border border-slate-700 flex items-center justify-between gap-2 text-[11px]">
+          <div className="space-y-0.5 min-w-0">
+            <p className="truncate font-semibold text-amber-200 flex items-center gap-1">
+              <MapPin className="w-3 h-3 text-tangerine shrink-0" />
+              {mapView === 'GPS_TO_SHELTER' && coords
+                ? `Your GPS (${coords.lat.toFixed(3)}, ${coords.lng.toFixed(3)})`
+                : selectedBox?.vendor_name || 'Warm Hearth Bakery & Cafe'}
+            </p>
+            <p className="truncate font-semibold text-emerald-300 flex items-center gap-1">
+              <Navigation className="w-3 h-3 text-emerald-400 shrink-0" />
+              {selectedShelter?.name || 'Peelamedu Night Shelter'}
+            </p>
           </div>
-          <div className="border-l-2 border-dashed border-tangerine/70 h-4 ml-2" />
-          <div className="flex items-center gap-2 text-xs">
-            <Navigation className="w-4 h-4 text-emerald-400" />
-            <span className="font-semibold">
-              {selectedShelter?.name || selectedBox?.shelter_name || 'Peelamedu Night Shelter'}
-            </span>
-          </div>
+          <a
+            href={googleMapsNavUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="shrink-0 bg-tangerine hover:bg-orange-600 text-white font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 text-[10px]"
+          >
+            Navigate <ExternalLink className="w-3 h-3" />
+          </a>
         </div>
 
         {/* Live Shelter Capacity & Hunger-Hotspot Pins */}
