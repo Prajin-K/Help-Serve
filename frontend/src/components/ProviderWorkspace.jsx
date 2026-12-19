@@ -69,17 +69,23 @@ export default function ProviderWorkspace({ user }) {
 
   async function handleFssaiOnboard(e) {
     e.preventDefault();
-    setStatusMsg('Submitting 14-digit FSSAI license for Admin verification...');
+    setStatusMsg('Submitting 14-digit FSSAI license for Owner Admin verification...');
     try {
-      await HelpServeAPI.onboardProvider({
+      await HelpServeAPI.applyProvider({
         store_name: storeName || 'Partner Store',
+        cuisine: 'Bakery & Cafe',
+        address: user?.address || user?.area || 'India',
+        area: user?.area || 'Coimbatore',
+        lat: user?.lat ?? 11.0168,
+        lng: user?.lng ?? 76.9558,
         fssai_number: fssaiId,
+        fssai_doc_s3_key: '',
         initial_item_name: itemName,
         initial_item_category: 'BAKERY',
         initial_item_mrp: Number(itemMrp),
         initial_item_dietary: tags[0] === 'Jain Option' ? 'Jain' : tags[0] || 'Pure Veg',
       });
-      setStatusMsg('FSSAI & Menu submitted! Switch to Admin tab to approve, then list your box.');
+      setStatusMsg('FSSAI & Menu submitted! Your store is pending Owner Admin approval.');
       loadMenuAndImpact();
     } catch (err) {
       setStatusMsg(`Error: ${err.message}`);

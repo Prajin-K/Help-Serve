@@ -12,7 +12,14 @@ Thumbs.db
 *.pem
 *.key
 *.crt
+*.keystore
+*.jks
 credentials.json
+
+# Android / Capacitor build outputs
+android/.gradle/
+android/app/build/
+android/build/
 
 # AWS / IaC
 .aws-sam/

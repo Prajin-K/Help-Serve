@@ -5,7 +5,8 @@ import re
 from typing import Any
 
 import boto3
-from .config import AWS_REGION, BEDROCK_MODEL_ID, LOCAL_MODE, MEDIA_BUCKET
+from .config import AI_DAILY_LIMIT, AWS_REGION, BEDROCK_MODEL_ID, LOCAL_MODE, MEDIA_BUCKET
+from .db import store
 
 
 def _parse_json_response(text: str) -> dict[str, Any]:
@@ -44,17 +45,26 @@ def run_vision_gate(
     item_name: str,
     dietary_tag: str,
     media_type: str = "image/jpeg",
+    user_id: str = "anon",
 ) -> dict[str, Any]:
     """
     Pre-listing visual freshness & packaging check via Strands / Bedrock Nova.
     Flags ONLY visible issues (spoilage, mold, damaged packaging). Never confirms hidden ingredients.
     """
+    if not store.check_and_increment_rate_limit(f"ai:vision:{user_id}", AI_DAILY_LIMIT, 86400):
+        return {
+            "passed": True,
+            "flagged": True,
+            "engine": "rate-limited",
+            "summary": "Daily AI VisionGate quota reached; routed to Human Review Queue.",
+            "issues": ["daily_ai_limit_reached"],
+        }
     if not image_b64:
         return {
             "passed": True,
             "flagged": False,
             "engine": "strands-vision-gate",
-            "summary": "No photo provided; vendor-declared metadata accepted for demo.",
+            "summary": "No photo provided; vendor-declared metadata accepted.",
             "issues": [],
         }
 
@@ -224,6 +234,13 @@ def run_support_agent(
     """
     available_p1 = [b for b in boxes if b["status"] == "AVAILABLE" and b["phase"] == "PHASE_1"]
     available_p2 = [b for b in boxes if b["status"] == "AVAILABLE" and b["phase"] == "PHASE_2"]
+
+    uid = user.get("user_id", "anon")
+    if not store.check_and_increment_rate_limit(f"ai:care:{uid}", AI_DAILY_LIMIT, 86400):
+        return {
+            "reply": "You have reached today's AI Support limit (25 messages/day). Please try again tomorrow.",
+            "engine": "rate-limited",
+        }
 
     system_prompt = (
         "You are Help&Serve Care, the friendly, concise customer service AI assistant for Help&Serve "

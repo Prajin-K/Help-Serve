@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#FAF5EE" />
+    <title>Offline • Help&amp;Serve</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: #FAF5EE;
+        color: #2C1A0E;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        text-align: center;
+      }
+      .card {
+        max-width: 360px;
+        background: #FFFFFF;
+        border: 1px solid rgba(44, 26, 14, 0.12);
+        border-radius: 24px;
+        padding: 28px 22px;
+      }
+      .badge {
+        display: inline-block;
+        background: #EA580C;
+        color: #FFFFFF;
+        font-weight: 800;
+        font-size: 12px;
+        padding: 6px 12px;
+        border-radius: 999px;
+      }
+      h1 { font-size: 20px; margin: 14px 0 8px; }
+      p { font-size: 13px; color: rgba(44, 26, 14, 0.72); line-height: 1.5; }
+      button {
+        margin-top: 16px;
+        background: #1B4332;
+        color: #FFFFFF;
+        border: 0;
+        padding: 12px 20px;
+        border-radius: 14px;
+        font-weight: 700;
+        font-size: 13px;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <span class="badge">Help&amp;Serve</span>
+      <h1>You are currently offline</h1>
+      <p>Live surplus box reservations and OTP handovers require an internet connection to protect store stock locks.</p>
+      <button onclick="window.location.reload()">Retry Connection</button>
+    </div>
+  </body>
+</html>

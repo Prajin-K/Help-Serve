@@ -105,7 +105,7 @@ export default function NgoRunnerWorkspace({ user }) {
   async function handleCompleteDrop(e) {
     e.preventDefault();
     if (!selectedBox) {
-      setResultMsg('No Phase II free boxes available right now. Trigger 9:30 PM flip or check back after 9:30 PM IST.');
+      setResultMsg('No Phase II free boxes available right now. Unsold safe boxes transition automatically at 9:30 PM IST.');
       return;
     }
     try {
@@ -142,7 +142,7 @@ export default function NgoRunnerWorkspace({ user }) {
       <div className="grid grid-cols-3 gap-2 text-center bg-white p-3 rounded-2xl border border-amber-900/10">
         <div>
           <p className="text-[10px] text-espresso/60 font-semibold">Weekly Runs</p>
-          <p className="font-extrabold text-sm text-forest">{user?.weekly_runs ?? 2} / 4</p>
+          <p className="font-extrabold text-sm text-forest">{user?.weekly_pickup_count ?? 0} / 4</p>
         </div>
         <div>
           <p className="text-[10px] text-espresso/60 font-semibold">Parcel Cap</p>
@@ -150,7 +150,7 @@ export default function NgoRunnerWorkspace({ user }) {
         </div>
         <div>
           <p className="text-[10px] text-espresso/60 font-semibold">Trust Score</p>
-          <p className="font-extrabold text-sm text-tangerine">{user?.trust_score ?? 98}</p>
+          <p className="font-extrabold text-sm text-tangerine">{user?.trust_score ?? 85}</p>
         </div>
       </div>
 
@@ -220,11 +220,11 @@ export default function NgoRunnerWorkspace({ user }) {
               <MapPin className="w-3 h-3 text-tangerine shrink-0" />
               {mapView === 'GPS_TO_SHELTER' && coords
                 ? `Your GPS (${coords.lat.toFixed(3)}, ${coords.lng.toFixed(3)})`
-                : selectedBox?.vendor_name || 'Warm Hearth Bakery & Cafe'}
+                : selectedBox?.vendor_name || 'Awaiting Phase II boxes'}
             </p>
             <p className="truncate font-semibold text-emerald-300 flex items-center gap-1">
               <Navigation className="w-3 h-3 text-emerald-400 shrink-0" />
-              {selectedShelter?.name || 'Peelamedu Night Shelter'}
+              {selectedShelter?.name || 'No verified shelter selected'}
             </p>
           </div>
           <a
@@ -347,7 +347,7 @@ export default function NgoRunnerWorkspace({ user }) {
                 maxLength={6}
                 value={otp}
                 onChange={(e) => setOtp(e.target.value)}
-                placeholder="Enter NGO Caretaker OTP (e.g. 4892)"
+                placeholder="Enter 4-digit NGO Caretaker OTP"
                 className="bg-transparent w-full text-sm font-bold tracking-widest outline-none"
                 required
               />

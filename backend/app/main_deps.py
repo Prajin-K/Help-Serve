@@ -1,47 +1,108 @@
-"""Shared auth session dependency to avoid circular imports between main.py and routers."""
-import base64
-import hashlib
-import hmac
-import json
-import os
+"""Shared Zero-Trust Auth & Owner-Admin Enforcement Dependencies."""
+import uuid
 from typing import Any
 
-from fastapi import Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 
+from .cedar_authz import check_cedar_policy
+from .config import now_epoch
 from .db import store
+from .logging_utils import get_logger, log_event
+from .security import is_owner_admin, verify_jwt_payload
 
-TOKEN_SECRET = os.getenv("DEMO_TOKEN_SECRET", "help-and-serve-hackathon-secret-2026")
-
-
-def sign_token(payload: dict[str, Any]) -> str:
-    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    b64 = base64.urlsafe_b64encode(raw).decode("utf-8")
-    sig = hmac.new(TOKEN_SECRET.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{b64}.{sig}"
+logger = get_logger("helpandserve.auth")
 
 
-def verify_token(token: str) -> dict[str, Any]:
-    try:
-        b64, sig = token.split(".", 1)
-        expected = hmac.new(TOKEN_SECRET.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(sig, expected):
-            raise ValueError("Invalid signature")
-        return json.loads(base64.urlsafe_b64decode(b64.encode("utf-8")).decode("utf-8"))
-    except Exception as exc:
-        raise HTTPException(status_code=401, detail="Invalid or expired auth token") from exc
+def _client_ip(request: Request | None) -> str:
+    if not request:
+        return "unknown"
+    fwd = request.headers.get("x-forwarded-for")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 
 def get_current_session(
+    request: Request,
     authorization: str | None = Header(default=None),
-    x_demo_token: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    raw_token = x_demo_token
-    if not raw_token and authorization and authorization.lower().startswith("bearer "):
-        raw_token = authorization.split(" ", 1)[1].strip()
-    if not raw_token:
+    if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Authentication required")
-    claims = verify_token(raw_token)
-    user = store.get_user(claims["user_id"])
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
-    return {"user": user, "active_role": claims["active_role"]}
+
+    raw_token = authorization.split(" ", 1)[1].strip()
+    try:
+        claims = verify_jwt_payload(raw_token)
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired auth token") from exc
+
+    user = store.get_user(claims.get("user_id", ""))
+    if not user or user.get("deleted") or user.get("status") == "DELETED":
+        raise HTTPException(status_code=401, detail="Account not found or deleted")
+
+    active_role = claims.get("active_role", "BUYER")
+    if active_role not in user.get("roles", []):
+        raise HTTPException(status_code=403, detail="Active role not held by account")
+
+    groups = list(claims.get("cognito:groups", []))
+    return {
+        "user": user,
+        "active_role": active_role,
+        "cognito_groups": groups,
+        "ip_address": _client_ip(request),
+    }
+
+
+def require_owner_admin(
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    """
+    Strict Zero-Trust Single-Owner Admin Guard:
+    1. Signed JWT must carry 'Admins' Cognito group claim.
+    2. User record must hold 'ADMIN' role.
+    3. Identity must match AWS SSM /helpandserve/prod/ADMIN_PHONE_NUMBER (or ADMIN_EMAIL in FREE_AUTH_MODE).
+    4. Embedded AWS Cedar admin_manage policy must permit.
+    """
+    user = session["user"]
+    groups = session.get("cognito_groups", [])
+    owner_match = is_owner_admin(phone=user.get("phone"), email=user.get("email"))
+
+    if "Admins" not in groups or "ADMIN" not in user.get("roles", []) or not owner_match:
+        log_event(
+            logger,
+            "unauthorized_admin_attempt",
+            user_id=user.get("user_id"),
+            ip=session.get("ip_address"),
+        )
+        raise HTTPException(status_code=403, detail="Forbidden: Owner Admin privileges required.")
+
+    allowed, reason = check_cedar_policy(
+        user=user,
+        active_role="ADMIN",
+        action="admin_manage",
+        resource_id="admin-portal",
+        is_verified_owner=True,
+    )
+    if not allowed:
+        raise HTTPException(status_code=403, detail=reason)
+
+    return session
+
+
+def record_admin_audit(
+    session: dict[str, Any],
+    action: str,
+    target_id: str,
+    details: str = "",
+) -> dict[str, Any]:
+    entry = {
+        "audit_id": f"aud-{uuid.uuid4().hex[:10]}",
+        "actor_id": session["user"]["user_id"],
+        "action": action,
+        "target_id": target_id,
+        "ip_address": session.get("ip_address", "unknown"),
+        "details": details,
+        "timestamp": now_epoch(),
+    }
+    store.write_admin_audit(entry)
+    log_event(logger, "admin_audit", action=action, target_id=target_id, actor_id=entry["actor_id"])
+    return entry

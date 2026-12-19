@@ -17,19 +17,21 @@ import {
   ChevronRight,
   Store,
   Search,
+  Navigation,
 } from 'lucide-react';
 import { HelpServeAPI } from '../api/client';
 
 const STORE_FILTERS = ['All Stores', 'Pure Veg', 'Bakery & Cafe', 'Meals & Thalis', 'Following'];
 const IN_STORE_FILTERS = ['All', 'Transparent Box', 'Mystery Bag', 'Pure Veg', 'Eggless'];
 
-export default function BuyerWorkspace() {
+export default function BuyerWorkspace({ onOpenPartnerModal }) {
   const [tab, setTab] = useState('EXPLORE'); // EXPLORE | ORDERS
   const [boxes, setBoxes] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [storeFilter, setStoreFilter] = useState('All Stores');
   const [selectedStoreId, setSelectedStoreId] = useState(null);
   const [inStoreFilter, setInStoreFilter] = useState('All');
+  const [gpsCoords, setGpsCoords] = useState(null);
 
   const [activeOrder, setActiveOrder] = useState(null);
   const [secondsLeft, setSecondsLeft] = useState(1200);
@@ -53,8 +55,10 @@ export default function BuyerWorkspace() {
   const [reviewsSheet, setReviewsSheet] = useState(null);
   const [toast, setToast] = useState('');
 
-  function loadAll() {
-    HelpServeAPI.getBoxes('PHASE_1').then(setBoxes).catch((e) => setToast(e.message));
+  function loadAll(geoOverride = null) {
+    HelpServeAPI.getBoxes('PHASE_1', geoOverride || gpsCoords || {})
+      .then(setBoxes)
+      .catch((e) => setToast(e.message));
     HelpServeAPI.getCoupons().then(setCoupons).catch(() => {});
     HelpServeAPI.getOrders().then(setOrders).catch(() => {});
     HelpServeAPI.getImpactStats().then(setImpact).catch(() => {});
@@ -69,6 +73,22 @@ export default function BuyerWorkspace() {
   useEffect(() => {
     loadAll();
   }, []);
+
+  function handleFindNearMe() {
+    if (!navigator.geolocation) {
+      setToast('Geolocation not supported in this browser.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const nextGeo = { lat: pos.coords.latitude, lng: pos.coords.longitude, radius_km: 25 };
+        setGpsCoords(nextGeo);
+        loadAll(nextGeo);
+        setToast('Showing verified surplus stores within 25 km of your GPS location.');
+      },
+      () => setToast('Location permission declined. Showing all active stores.')
+    );
+  }
 
   useEffect(() => {
     if (!activeOrder) return;
@@ -85,11 +105,11 @@ export default function BuyerWorkspace() {
         map.set(vid, {
           vendor_id: vid,
           vendor_name: box.vendor_name,
-          area: box.area || 'Peelamedu, Coimbatore',
+          area: box.area || 'India',
           cuisine: box.vendor_cuisine || 'Bakery & Cafe',
-          fssai_verified: box.vendor_fssai_verified !== false,
-          rating: box.rating ?? 4.8,
-          review_count: box.review_count || 124,
+          fssai_verified: Boolean(box.vendor_fssai_verified),
+          rating: Number(box.rating || 0),
+          review_count: Number(box.review_count || 0),
           cover_url: box.store_image_url || box.image_url,
           boxes: [],
           minPrice: box.price,
@@ -639,7 +659,7 @@ export default function BuyerWorkspace() {
               </div>
             )}
 
-            {/* Search Bar */}
+            {/* Search Bar + Live GPS Near Me */}
             <div className="flex items-center gap-2 bg-white border border-amber-900/15 rounded-xl px-3 py-2 shadow-sm">
               <Search className="w-4 h-4 text-espresso/50" />
               <input
@@ -653,6 +673,16 @@ export default function BuyerWorkspace() {
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
+              <button
+                type="button"
+                onClick={handleFindNearMe}
+                className={`shrink-0 text-[10px] font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 ${
+                  gpsCoords ? 'bg-forest text-white' : 'bg-cream text-espresso'
+                }`}
+                title="Filter stores within 25 km using GPS"
+              >
+                <Navigation className="w-3 h-3" /> {gpsCoords ? 'Near Me' : 'GPS'}
+              </button>
             </div>
 
             {/* Store Filter Pills */}
@@ -674,8 +704,23 @@ export default function BuyerWorkspace() {
 
             {/* One Clean Store Card per Restaurant / Cafe */}
             {filteredStores.length === 0 ? (
-              <div className="bg-white rounded-2xl p-6 text-center text-xs text-espresso/60 border border-amber-900/10">
-                No matching stores have Phase I boxes right now. Try clearing filters or check Phase II after 9:30 PM IST.
+              <div className="bg-white rounded-2xl p-6 text-center space-y-3 border border-amber-900/10 shadow-sm">
+                <Store className="w-8 h-8 text-tangerine mx-auto opacity-80" />
+                <div className="space-y-1">
+                  <p className="text-sm font-extrabold text-espresso">No active surplus drops nearby right now</p>
+                  <p className="text-xs text-espresso/65">
+                    Verified bakeries and cafes publish closing-hour drops at 60–80% off before 9:30 PM IST.
+                  </p>
+                </div>
+                {onOpenPartnerModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenPartnerModal}
+                    className="inline-flex items-center gap-1.5 bg-espresso text-amber-200 text-xs font-bold px-4 py-2 rounded-xl"
+                  >
+                    Own a bakery or cafe? Partner with Help&amp;Serve
+                  </button>
+                )}
               </div>
             ) : (
               filteredStores.map((st) => {

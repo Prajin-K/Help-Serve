@@ -1,9 +1,29 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  Help&Serve (Ease2Eat) — 2-Phase Surplus Food Rescue & Multi-Role Anti-Scam Network
-  AWS SAM Template: API Gateway HTTP API, FastAPI Lambda, Cognito Custom Auth,
-  DynamoDB, Private S3, and EventBridge Scheduler (Asia/Kolkata).
+  Help&Serve — 2-Phase Surplus Food Rescue & Multi-Role Anti-Scam Network
+  Production AWS SAM Template: API Gateway HTTP API (throttled), FastAPI Lambda,
+  Cognito Custom Auth + PreTokenGeneration Owner-Admin Lock, DynamoDB (PITR + SSE + TTL),
+  Private S3 (AES256 + HTTPS-only), EventBridge Scheduler + SQS DLQ + CloudWatch Alarm.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues: [prod, staging]
+  AmplifyOrigin:
+    Type: String
+    Default: "https://main.amplifyapp.com"
+    Description: Production AWS Amplify frontend origin for strict CORS
+  FreeAuthMode:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Enable zero-cost Email/Cognito fallback while Indian DLT SMS is pending
+  SmsProvider:
+    Type: String
+    Default: "aws-sns"
+    AllowedValues: [aws-sns, msg91, twilio]
 
 Globals:
   Function:
@@ -12,23 +32,36 @@ Globals:
     MemorySize: 512
     Environment:
       Variables:
+        ENVIRONMENT: !Ref Environment
+        FREE_AUTH_MODE: !Ref FreeAuthMode
+        SMS_PROVIDER: !Ref SmsProvider
         USERS_TABLE: !Ref UsersTable
         MENU_TABLE: !Ref MenuCatalogTable
         BOXES_TABLE: !Ref FoodBoxesTable
         ORDERS_TABLE: !Ref OrdersTable
         COUPONS_TABLE: !Ref CouponsTable
         REVIEWS_TABLE: !Ref ReviewsTable
+        SHELTERS_TABLE: !Ref SheltersTable
+        RATE_LIMITS_TABLE: !Ref RateLimitsTable
+        ADMIN_AUDIT_TABLE: !Ref AdminAuditLogTable
         MEDIA_BUCKET: !Ref MediaBucket
         BEDROCK_MODEL_ID: amazon.nova-lite-v1:0
+        ADMIN_PHONE_SSM_PATH: /helpandserve/prod/ADMIN_PHONE_NUMBER
+        ADMIN_EMAIL_SSM_PATH: /helpandserve/prod/ADMIN_EMAIL
+        CORS_ALLOW_ORIGINS: !Ref AmplifyOrigin
         LOCAL_MODE: "false"
 
 Resources:
   # ---------------------------------------------------------------------------
-  # 1. Amazon S3 (Private Bucket for Licenses, Menus, Food Photos, Complaints)
+  # 1. Amazon S3 (Private Bucket: AES256, Public Access Blocked, HTTPS-Only)
   # ---------------------------------------------------------------------------
   MediaBucket:
     Type: AWS::S3::Bucket
     Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
@@ -37,17 +70,42 @@ Resources:
       CorsConfiguration:
         CorsRules:
           - AllowedHeaders: ["*"]
-            AllowedMethods: [GET, PUT, HEAD]
-            AllowedOrigins: ["*"]
+            AllowedMethods: [GET, POST, PUT, HEAD]
+            AllowedOrigins:
+              - !Ref AmplifyOrigin
+              - "https://*.amplifyapp.com"
+              - "https://localhost"
             MaxAge: 3600
 
+  MediaBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref MediaBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnforceHTTPSOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt MediaBucket.Arn
+              - !Sub "${MediaBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+
   # ---------------------------------------------------------------------------
-  # 2. Amazon DynamoDB Tables
+  # 2. Amazon DynamoDB Tables (PITR + Encryption at Rest + TTL)
   # ---------------------------------------------------------------------------
   UsersTable:
     Type: AWS::DynamoDB::Table
     Properties:
       BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
       AttributeDefinitions:
         - AttributeName: user_id
           AttributeType: S
@@ -59,6 +117,10 @@ Resources:
     Type: AWS::DynamoDB::Table
     Properties:
       BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
       AttributeDefinitions:
         - AttributeName: vendor_id
           AttributeType: S
@@ -74,6 +136,10 @@ Resources:
     Type: AWS::DynamoDB::Table
     Properties:
       BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
       AttributeDefinitions:
         - AttributeName: box_id
           AttributeType: S
@@ -101,6 +167,10 @@ Resources:
     Type: AWS::DynamoDB::Table
     Properties:
       BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
       AttributeDefinitions:
         - AttributeName: order_id
           AttributeType: S
@@ -112,6 +182,10 @@ Resources:
     Type: AWS::DynamoDB::Table
     Properties:
       BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
       AttributeDefinitions:
         - AttributeName: coupon_id
           AttributeType: S
@@ -126,6 +200,10 @@ Resources:
     Type: AWS::DynamoDB::Table
     Properties:
       BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
       AttributeDefinitions:
         - AttributeName: ticket_id
           AttributeType: S
@@ -133,8 +211,56 @@ Resources:
         - AttributeName: ticket_id
           KeyType: HASH
 
+  SheltersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: shelter_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: shelter_id
+          KeyType: HASH
+
+  RateLimitsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl_expiry
+        Enabled: true
+
+  AdminAuditLogTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: audit_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: audit_id
+          KeyType: HASH
+
   # ---------------------------------------------------------------------------
-  # 3. Amazon Cognito (Phone Custom Auth + Demo OTP Fallback)
+  # 3. Amazon Cognito (Custom Auth + Owner-Only Admin PreTokenGeneration)
   # ---------------------------------------------------------------------------
   DefineAuthChallengeFunction:
     Type: AWS::Serverless::Function
@@ -152,6 +278,7 @@ Resources:
             - Effect: Allow
               Action:
                 - sns:Publish
+                - ses:SendEmail
               Resource: "*"
 
   VerifyAuthChallengeFunction:
@@ -159,6 +286,32 @@ Resources:
     Properties:
       CodeUri: .
       Handler: app.cognito_triggers.verify_auth_challenge
+
+  PreTokenGenerationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: app.cognito_triggers.pre_token_generation
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource:
+                - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/helpandserve/prod/*"
+
+  PostConfirmationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: app.cognito_triggers.post_confirmation
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource:
+                - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/helpandserve/prod/*"
 
   UserPool:
     Type: AWS::Cognito::UserPool
@@ -174,6 +327,16 @@ Resources:
         DefineAuthChallenge: !GetAtt DefineAuthChallengeFunction.Arn
         CreateAuthChallenge: !GetAtt CreateAuthChallengeFunction.Arn
         VerifyAuthChallengeResponse: !GetAtt VerifyAuthChallengeFunction.Arn
+        PreTokenGeneration: !GetAtt PreTokenGenerationFunction.Arn
+        PostConfirmation: !GetAtt PostConfirmationFunction.Arn
+
+  AdminsUserPoolGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Admins
+      Description: Single-owner Help&Serve Admin group injected exclusively via PreTokenGeneration SSM check
+      Precedence: 0
+      UserPoolId: !Ref UserPool
 
   UserPoolClient:
     Type: AWS::Cognito::UserPoolClient
@@ -210,16 +373,31 @@ Resources:
       Principal: cognito-idp.amazonaws.com
       SourceArn: !GetAtt UserPool.Arn
 
+  PreTokenGenerationPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref PreTokenGenerationFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+
+  PostConfirmationPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref PostConfirmationFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+
   # ---------------------------------------------------------------------------
-  # 4. API Gateway HTTP API + Core FastAPI Lambda (512MB RAM)
+  # 4. API Gateway HTTP API (Throttled + Strict CORS) + FastAPI Lambda
   # ---------------------------------------------------------------------------
   HttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
-      CorsConfiguration:
-        AllowOrigins: ["*"]
-        AllowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
-        AllowHeaders: ["Content-Type", "Authorization", "X-Demo-Token"]
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 100
+        ThrottlingRateLimit: 50
 
   ApiFunction:
     Type: AWS::Serverless::Function
@@ -244,6 +422,12 @@ Resources:
             TableName: !Ref CouponsTable
         - DynamoDBCrudPolicy:
             TableName: !Ref ReviewsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SheltersTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RateLimitsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AdminAuditLogTable
         - S3CrudPolicy:
             BucketName: !Ref MediaBucket
         - Statement:
@@ -252,6 +436,20 @@ Resources:
                 - bedrock:InvokeModel
                 - bedrock:InvokeModelWithResponseStream
               Resource: "*"
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource:
+                - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/helpandserve/prod/*"
+            - Effect: Allow
+              Action:
+                - sns:Publish
+                - ses:SendEmail
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - cognito-idp:AdminDeleteUser
+              Resource: !GetAtt UserPool.Arn
       Events:
         ApiProxy:
           Type: HttpApi
@@ -267,8 +465,14 @@ Resources:
             Method: ANY
 
   # ---------------------------------------------------------------------------
-  # 5. EventBridge Scheduler + Scheduled Lambda (9:30 PM Flip + Hold Release)
+  # 5. EventBridge Scheduler + SQS DLQ + CloudWatch Alarm (9:30 PM IST Flip)
   # ---------------------------------------------------------------------------
+  WaterfallDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
   WaterfallSchedulerFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -295,13 +499,16 @@ Resources:
               Service: scheduler.amazonaws.com
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: InvokeWaterfallLambda
+        - PolicyName: InvokeWaterfallLambdaAndDLQ
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
                 Action: lambda:InvokeFunction
                 Resource: !GetAtt WaterfallSchedulerFunction.Arn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt WaterfallDeadLetterQueue.Arn
 
   NineThirtyISTSchedule:
     Type: AWS::Scheduler::Schedule
@@ -314,6 +521,23 @@ Resources:
       Target:
         Arn: !GetAtt WaterfallSchedulerFunction.Arn
         RoleArn: !GetAtt NineThirtyFlipScheduleRole.Arn
+        DeadLetterConfig:
+          Arn: !GetAtt WaterfallDeadLetterQueue.Arn
+
+  WaterfallErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Alert when 9:30 PM IST Waterfall Scheduler Lambda encounters errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref WaterfallSchedulerFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
 
 Outputs:
   ApiUrl:
@@ -328,3 +552,6 @@ Outputs:
   UserPoolClientId:
     Description: Cognito App Client ID
     Value: !Ref UserPoolClient
+  WaterfallDeadLetterQueueUrl:
+    Description: SQS Dead-Letter Queue URL for 9:30 PM IST EventBridge Scheduler
+    Value: !Ref WaterfallDeadLetterQueue

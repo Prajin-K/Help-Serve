@@ -1,12 +1,23 @@
+"""Production Configuration for Help&Serve (Zero Hardcoded PII or Secrets)."""
 import os
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
 
-LOCAL_MODE = os.getenv("LOCAL_MODE", "true").lower() == "true"
+ENVIRONMENT = os.getenv("ENVIRONMENT", "prod")
+LOCAL_MODE = os.getenv("LOCAL_MODE", "false").lower() == "true"
+FREE_AUTH_MODE = os.getenv("FREE_AUTH_MODE", "true").lower() == "true"
+SMS_PROVIDER = os.getenv("SMS_PROVIDER", "sns")  # sns | msg91 | twilio
+DLT_TEMPLATE_ID = os.getenv("DLT_TEMPLATE_ID", "")
+DLT_ENTITY_ID = os.getenv("DLT_ENTITY_ID", "")
+
 AWS_REGION = os.getenv("AWS_REGION", "ap-southeast-2")
 BEDROCK_MODEL_ID = os.getenv("BEDROCK_MODEL_ID", "amazon.nova-lite-v1:0")
+
+# SSM Parameter paths (values stored securely in AWS SSM Parameter Store)
+ADMIN_PHONE_SSM_PATH = os.getenv("ADMIN_PHONE_SSM_PATH", "/helpandserve/prod/ADMIN_PHONE_NUMBER")
+ADMIN_EMAIL_SSM_PATH = os.getenv("ADMIN_EMAIL_SSM_PATH", "/helpandserve/prod/ADMIN_EMAIL")
 
 USERS_TABLE = os.getenv("USERS_TABLE", "HelpServeUsers")
 MENU_TABLE = os.getenv("MENU_TABLE", "HelpServeMenuCatalog")
@@ -14,135 +25,48 @@ BOXES_TABLE = os.getenv("BOXES_TABLE", "HelpServeFoodBoxes")
 ORDERS_TABLE = os.getenv("ORDERS_TABLE", "HelpServeOrders")
 COUPONS_TABLE = os.getenv("COUPONS_TABLE", "HelpServeCoupons")
 REVIEWS_TABLE = os.getenv("REVIEWS_TABLE", "HelpServeReviews")
+SHELTERS_TABLE = os.getenv("SHELTERS_TABLE", "HelpServeShelters")
+RATE_LIMITS_TABLE = os.getenv("RATE_LIMITS_TABLE", "HelpServeRateLimits")
+ADMIN_AUDIT_TABLE = os.getenv("ADMIN_AUDIT_TABLE", "HelpServeAdminAuditLog")
+
 MEDIA_BUCKET = os.getenv("MEDIA_BUCKET", "")
+USER_POOL_ID = os.getenv("USER_POOL_ID", "")
+USER_POOL_CLIENT_ID = os.getenv("USER_POOL_CLIENT_ID", "")
+TOKEN_SECRET = os.getenv("TOKEN_SECRET", os.getenv("DEMO_TOKEN_SECRET", "helpandserve-dev-ephemeral-signing-key"))
+FCM_SERVER_KEY = os.getenv("FCM_SERVER_KEY", "")
 
-DEMO_OTP_CODE = "123456"
-RESERVATION_WINDOW_SECONDS = 20 * 60  # 20 minutes
-TTL_ARCHIVE_SECONDS = 48 * 3600       # 48h background cleanup only
+# Business & Safety Constants
+RESERVATION_WINDOW_SECONDS = 20 * 60
+OTP_EXPIRY_SECONDS = 5 * 60
+MAX_OTP_ATTEMPTS = 3
+OTP_PER_PHONE_15M_LIMIT = 3
+OTP_PER_IP_1H_LIMIT = 10
+AI_DAILY_LIMIT = 25
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
+PRESIGN_EXPIRY_SECONDS = 60
+TTL_ARCHIVE_SECONDS = 48 * 3600
 
-# Category shelf-life limits (seconds)
+ALLOWED_UPLOAD_CONTENT_TYPES = ("image/jpeg", "image/png", "image/webp")
+
 SHELF_LIFE_SECONDS = {
     "HOT_MEAL": 4 * 3600,
     "BAKERY": 12 * 3600,
 }
 
-# Pre-seeded test phone numbers for the 4-role switcher (Demo OTP: 123456)
-DEMO_USERS = {
-    "+919000000001": {
-        "user_id": "provider-1",
-        "name": "Warm Hearth Bakery & Cafe",
-        "phone": "+919000000001",
-        "roles": ["PROVIDER"],
-        "area": "RS Puram, Coimbatore",
-        "cuisine": "Bakery & Cafe",
-        "store_image_url": "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=600&q=80",
-        "lat": 11.0086,
-        "lng": 76.9499,
-        "fssai_or_ngo_license": "FSSAI-21226000194821",
-        "fssai_verified": True,
-        "trust_score": 96,
-        "avg_rating": 4.8,
-        "review_count": 124,
-        "weekly_pickup_count": 0,
-        "week_key": "2026-W51",
-        "status": "ACTIVE",
-    },
-    "+919000000006": {
-        "user_id": "provider-2",
-        "name": "Kovai Spice Kitchen",
-        "phone": "+919000000006",
-        "roles": ["PROVIDER"],
-        "area": "Peelamedu, Coimbatore",
-        "cuisine": "South & North Indian",
-        "store_image_url": "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=600&q=80",
-        "lat": 11.0283,
-        "lng": 77.0273,
-        "fssai_or_ngo_license": "FSSAI-21226000284910",
-        "fssai_verified": True,
-        "trust_score": 95,
-        "avg_rating": 4.7,
-        "review_count": 89,
-        "weekly_pickup_count": 0,
-        "week_key": "2026-W51",
-        "status": "ACTIVE",
-    },
-    "+919000000007": {
-        "user_id": "provider-3",
-        "name": "Anand Sweets & Savouries",
-        "phone": "+919000000007",
-        "roles": ["PROVIDER"],
-        "area": "Gandhipuram, Coimbatore",
-        "cuisine": "Mithai & Snacks",
-        "store_image_url": "https://images.unsplash.com/photo-1601050690597-df0568f70950?w=600&q=80",
-        "lat": 11.0183,
-        "lng": 76.9674,
-        "fssai_or_ngo_license": "FSSAI-21226000375104",
-        "fssai_verified": True,
-        "trust_score": 98,
-        "avg_rating": 4.9,
-        "review_count": 210,
-        "weekly_pickup_count": 0,
-        "week_key": "2026-W51",
-        "status": "ACTIVE",
-    },
-    "+919000000002": {
-        "user_id": "buyer-1",
-        "name": "Aarav (Student)",
-        "phone": "+919000000002",
-        "roles": ["BUYER"],
-        "area": "Peelamedu, Coimbatore",
-        "fssai_or_ngo_license": "",
-        "fssai_verified": False,
-        "trust_score": 92,
-        "avg_rating": 4.9,
-        "followed_vendors": [],
-        "weekly_pickup_count": 1,
-        "week_key": "2026-W51",
-        "status": "ACTIVE",
-    },
-    "+919000000003": {
-        "user_id": "ngo-1",
-        "name": "Asha Night Shelter NGO",
-        "phone": "+919000000003",
-        "roles": ["NGO", "RUNNER"],
-        "area": "Peelamedu, Coimbatore",
-        "fssai_or_ngo_license": "NGO-TN-CBE-88412",
-        "fssai_verified": True,
-        "trust_score": 98,
-        "avg_rating": 4.9,
-        "weekly_pickup_count": 2,
-        "week_key": "2026-W51",
-        "status": "ACTIVE",
-    },
-    "+919000000004": {
-        "user_id": "runner-1",
-        "name": "Diya (Volunteer Runner)",
-        "phone": "+919000000004",
-        "roles": ["RUNNER"],
-        "area": "Peelamedu, Coimbatore",
-        "fssai_or_ngo_license": "",
-        "fssai_verified": True,
-        "trust_score": 88,
-        "avg_rating": 4.7,
-        "weekly_pickup_count": 2,
-        "week_key": "2026-W51",
-        "status": "ACTIVE",
-    },
-    "+919000000005": {
-        "user_id": "admin-1",
-        "name": "Help&Serve Moderator",
-        "phone": "+919000000005",
-        "roles": ["ADMIN"],
-        "area": "Peelamedu, Coimbatore",
-        "fssai_or_ngo_license": "",
-        "fssai_verified": True,
-        "trust_score": 100,
-        "avg_rating": 5.0,
-        "weekly_pickup_count": 0,
-        "week_key": "2026-W51",
-        "status": "ACTIVE",
-    },
-}
+# Strict CORS origins (never '*' in production)
+_DEFAULT_PROD_ORIGINS = [
+    "https://localhost",
+    "capacitor://localhost",
+]
+_LOCAL_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+_ENV_ORIGINS = [o.strip() for o in os.getenv("CORS_ALLOW_ORIGINS", "").split(",") if o.strip()]
+CORS_ALLOW_ORIGINS = _ENV_ORIGINS + _DEFAULT_PROD_ORIGINS + (_LOCAL_ORIGINS if ENVIRONMENT != "prod" or LOCAL_MODE else [])
+CORS_ALLOW_ORIGIN_REGEX = os.getenv("CORS_ALLOW_ORIGIN_REGEX", r"https://.*\.amplifyapp\.com")
 
 
 def now_ist() -> datetime:

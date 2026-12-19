@@ -1,8 +1,12 @@
-"""Amazon Cognito Custom Auth Challenge Triggers (Phone + Demo OTP for Test Numbers Only)."""
+"""Production Cognito Auth Challenge, PreTokenGeneration & PostConfirmation Triggers."""
 import secrets
-import boto3
 
-from .config import AWS_REGION, DEMO_OTP_CODE, DEMO_USERS, LOCAL_MODE
+from .config import FREE_AUTH_MODE, LOCAL_MODE
+from .logging_utils import get_logger, log_event
+from .notifications import send_otp_email, send_otp_sms
+from .security import is_owner_admin
+
+logger = get_logger("helpandserve.cognito")
 
 
 def define_auth_challenge(event, context):
@@ -27,31 +31,66 @@ def define_auth_challenge(event, context):
 
 
 def create_auth_challenge(event, context):
-    phone = event["request"]["userAttributes"].get("phone_number", "")
-    if phone in DEMO_USERS:
-        otp = DEMO_OTP_CODE
-        event["response"]["publicChallengeParameters"] = {
-            "phone": phone,
-            "hint": "Use Demo OTP 123456",
-        }
-        event["response"]["challengeMetadata"] = "DEMO_OTP_CHALLENGE"
-    else:
-        otp = f"{secrets.randbelow(900000) + 100000}"
-        event["response"]["publicChallengeParameters"] = {"phone": phone}
-        event["response"]["challengeMetadata"] = "SMS_OTP_CHALLENGE"
-        if not LOCAL_MODE:
-            sns = boto3.client("sns", region_name=AWS_REGION)
-            sns.publish(
-                PhoneNumber=phone,
-                Message=f"Your Help&Serve verification code is {otp}. Valid for 10 minutes.",
-            )
+    attrs = event.get("request", {}).get("userAttributes", {})
+    phone = attrs.get("phone_number", "")
+    email = attrs.get("email", "")
+    otp = f"{secrets.randbelow(900000) + 100000}"
 
+    event["response"]["publicChallengeParameters"] = {
+        "channel": "email" if (FREE_AUTH_MODE and email and not phone) else "sms"
+    }
     event["response"]["privateChallengeParameters"] = {"answer": otp}
+    event["response"]["challengeMetadata"] = "PROD_OTP_CHALLENGE"
+
+    if not LOCAL_MODE:
+        if phone:
+            send_otp_sms(phone, otp)
+        elif FREE_AUTH_MODE and email:
+            send_otp_email(email, otp)
+
+    log_event(logger, "cognito_challenge_created", phone=phone, email=email)
     return event
 
 
 def verify_auth_challenge(event, context):
-    expected = event["request"]["privateChallengeParameters"].get("answer", "")
-    provided = event["request"].get("challengeAnswer", "")
+    expected = event.get("request", {}).get("privateChallengeParameters", {}).get("answer", "")
+    provided = event.get("request", {}).get("challengeAnswer", "")
     event["response"]["answerCorrect"] = bool(expected) and str(provided).strip() == str(expected).strip()
+    return event
+
+
+def pre_token_generation(event, context):
+    """
+    Zero-Trust Single-Owner Admin Injection:
+    Reads /helpandserve/prod/ADMIN_PHONE_NUMBER from SSM Parameter Store and injects
+    the 'Admins' Cognito group ONLY for the exact verified owner identity.
+    """
+    attrs = event.get("request", {}).get("userAttributes", {})
+    phone = attrs.get("phone_number", "")
+    email = attrs.get("email", "")
+    existing_groups = list(event.get("request", {}).get("groupConfiguration", {}).get("groupsToOverride", []))
+    non_admin_groups = [g for g in existing_groups if g != "Admins"]
+
+    if is_owner_admin(phone=phone, email=email):
+        groups = non_admin_groups + ["Admins"]
+        log_event(logger, "owner_admin_token_granted", phone=phone)
+    else:
+        groups = non_admin_groups
+
+    event.setdefault("response", {})
+    event["response"]["claimsOverrideDetails"] = {
+        "groupOverrideDetails": {
+            "groupsToOverride": groups,
+        }
+    }
+    return event
+
+
+def post_confirmation(event, context):
+    """Log confirmation without PII leaks; never elevates non-owner users to Admin."""
+    attrs = event.get("request", {}).get("userAttributes", {})
+    phone = attrs.get("phone_number", "")
+    email = attrs.get("email", "")
+    owner = is_owner_admin(phone=phone, email=email)
+    log_event(logger, "user_post_confirmation", phone=phone, is_owner=owner)
     return event
