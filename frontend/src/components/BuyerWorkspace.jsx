@@ -56,7 +56,7 @@ export default function BuyerWorkspace({ guestMode = false, onRequireAuth = null
   const [toast, setToast] = useState('');
 
   function loadAll(geoOverride = null) {
-    HelpServeAPI.getBoxes('PHASE_1', geoOverride || gpsCoords || {})
+    HelpServeAPI.getBoxes('', geoOverride || gpsCoords || {})
       .then(setBoxes)
       .catch((e) => setToast(e.message));
     HelpServeAPI.getImpactStats().then(setImpact).catch(() => {});
@@ -592,7 +592,7 @@ export default function BuyerWorkspace({ guestMode = false, onRequireAuth = null
                           <span className="text-xs line-through text-espresso/45">MRP ₹{box.locked_mrp}</span>
                         </div>
                         <span className="text-[11px] font-bold bg-orange-100 text-tangerine px-2 py-0.5 rounded-md">
-                          {discountPct}% OFF
+                          {box.phase === 'PHASE_2' ? 'Phase II • Free Rescue' : `${discountPct}% OFF`}
                         </span>
                       </div>
 
@@ -800,9 +800,11 @@ export default function BuyerWorkspace({ guestMode = false, onRequireAuth = null
 
                       <div className="flex items-center justify-between pt-2 border-t border-amber-900/10">
                         <div>
-                          <span className="text-xs font-bold text-espresso">From ₹{st.minPrice}</span>
+                          <span className="text-xs font-bold text-espresso">
+                            {st.minPrice === 0 ? '₹0 Free Rescue' : `From ₹${st.minPrice}`}
+                          </span>
                           <span className="ml-2 text-[10px] font-bold bg-orange-100 text-tangerine px-2 py-0.5 rounded-md">
-                            Up to {st.maxDiscountPct}% OFF
+                            {st.minPrice === 0 ? 'Phase II' : `Up to ${st.maxDiscountPct}% OFF`}
                           </span>
                         </div>
                         <span className="inline-flex items-center gap-1 text-xs font-extrabold text-tangerine">

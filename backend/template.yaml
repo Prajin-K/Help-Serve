@@ -73,6 +73,8 @@ Resources:
             AllowedMethods: [GET, POST, PUT, HEAD]
             AllowedOrigins:
               - !Ref AmplifyOrigin
+              - "https://helpandserve.amplify.app"
+              - "https://*.amplify.app"
               - "https://*.amplifyapp.com"
               - "https://localhost"
             MaxAge: 3600
@@ -398,6 +400,13 @@ Resources:
       DefaultRouteSettings:
         ThrottlingBurstLimit: 100
         ThrottlingRateLimit: 50
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AmplifyOrigin
+          - "https://helpandserve.amplify.app"
+          - "https://localhost"
+        AllowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+        AllowHeaders: ["Content-Type", "Authorization"]
 
   ApiFunction:
     Type: AWS::Serverless::Function

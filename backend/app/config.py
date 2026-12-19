@@ -55,6 +55,7 @@ SHELF_LIFE_SECONDS = {
 
 # Strict CORS origins (never '*' in production)
 _DEFAULT_PROD_ORIGINS = [
+    "https://helpandserve.amplify.app",
     "https://localhost",
     "capacitor://localhost",
 ]
@@ -66,7 +67,7 @@ _LOCAL_ORIGINS = [
 ]
 _ENV_ORIGINS = [o.strip() for o in os.getenv("CORS_ALLOW_ORIGINS", "").split(",") if o.strip()]
 CORS_ALLOW_ORIGINS = _ENV_ORIGINS + _DEFAULT_PROD_ORIGINS + (_LOCAL_ORIGINS if ENVIRONMENT != "prod" or LOCAL_MODE else [])
-CORS_ALLOW_ORIGIN_REGEX = os.getenv("CORS_ALLOW_ORIGIN_REGEX", r"https://.*\.amplifyapp\.com")
+CORS_ALLOW_ORIGIN_REGEX = os.getenv("CORS_ALLOW_ORIGIN_REGEX", r"https://.*\.(amplify\.app|amplifyapp\.com)")
 
 
 def now_ist() -> datetime:
