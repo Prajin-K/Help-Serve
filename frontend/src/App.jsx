@@ -55,6 +55,7 @@ export default function App() {
   // Account, Partner Onboarding & DPDP Deletion Modal
   const [accountOpen, setAccountOpen] = useState(false);
   const [onboardTab, setOnboardTab] = useState('STATUS'); // STATUS | PROVIDER | NGO
+  const [pendingOnboardTab, setPendingOnboardTab] = useState(null);
   const [onboardMsg, setOnboardMsg] = useState('');
   const [legalSection, setLegalSection] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -214,8 +215,9 @@ export default function App() {
     }
   }
 
-  function openAuthPrompt(message = '') {
+  function openAuthPrompt(message = '', targetOnboardTab = null) {
     setAuthPrompt(message);
+    setPendingOnboardTab(targetOnboardTab);
     setAuthModalOpen(true);
   }
 
@@ -293,6 +295,11 @@ export default function App() {
           setRole(activeRole === 'NGO' || activeRole === 'RUNNER' ? 'NGO_RUNNER' : activeRole || 'BUYER');
           setAuthModalOpen(false);
           setAuthPrompt('');
+          if (pendingOnboardTab) {
+            setOnboardTab(pendingOnboardTab);
+            setAccountOpen(true);
+            setPendingOnboardTab(null);
+          }
         }}
       />
     );
@@ -314,7 +321,7 @@ export default function App() {
             </div>
 
             <button
-              onClick={() => openAuthPrompt('Sign in with Mobile OTP to reserve boxes or apply as a partner.')}
+              onClick={() => openAuthPrompt('Sign in with Mobile OTP to reserve boxes or register as a Partner Store / NGO.')}
               className="bg-tangerine hover:bg-orange-600 text-white text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1 shadow-sm"
             >
               <LogIn className="w-3.5 h-3.5" /> Sign In / Join
@@ -358,10 +365,17 @@ export default function App() {
             <BuyerWorkspace
               guestMode
               onRequireAuth={openAuthPrompt}
-              onOpenPartnerModal={() => openAuthPrompt('Sign in with OTP first, then submit your store FSSAI license in Account Settings.')}
+              onOpenPartnerModal={() =>
+                openAuthPrompt(
+                  'Sign in with Mobile OTP to register your bakery or cafe with FSSAI.',
+                  'PROVIDER'
+                )
+              }
             />
           ) : (
-            <PublicSheltersView onRequireAuth={openAuthPrompt} />
+            <PublicSheltersView
+              onRequireAuth={(msg) => openAuthPrompt(msg, 'NGO')}
+            />
           )}
         </main>
       </div>
@@ -382,11 +396,24 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <button
-              onClick={() => setAccountOpen(true)}
+              onClick={() => {
+                setOnboardTab('PROVIDER');
+                setAccountOpen(true);
+              }}
+              className="bg-cream hover:bg-amber-100 text-espresso text-[11px] font-bold px-2.5 py-1.5 rounded-xl border border-amber-900/10"
+              title="Partner Store FSSAI / NGO / Runner Registration"
+            >
+              Partner / NGO
+            </button>
+            <button
+              onClick={() => {
+                setOnboardTab('STATUS');
+                setAccountOpen(true);
+              }}
               className="p-2 rounded-lg text-espresso/70 hover:bg-cream"
-              title="Account & Partner Applications"
+              title="Account & Settings"
             >
               <UserCog className="w-4 h-4" />
             </button>
@@ -446,7 +473,7 @@ export default function App() {
         <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center p-4">
           <div className="bg-white rounded-3xl w-full max-w-md p-5 space-y-4 max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-sm text-espresso">Account &amp; Partner Onboarding</h3>
+              <h3 className="font-extrabold text-sm text-espresso">Partner &amp; NGO Registration</h3>
               <button onClick={() => setAccountOpen(false)} className="p-1 text-espresso/50">
                 <X className="w-4 h-4" />
               </button>
@@ -680,12 +707,12 @@ export default function App() {
                     required
                     value={ngoLicense}
                     onChange={(e) => setNgoLicense(e.target.value)}
-                    placeholder="NGO Registration / Darpan ID"
+                    placeholder="Registration ID / NGO Darpan / 12A ID"
                     className="w-full bg-oat border border-amber-900/15 rounded-xl px-3 py-2 outline-none"
                   />
                   <label className="flex items-center justify-center gap-2 border border-dashed border-amber-900/30 rounded-xl p-2.5 cursor-pointer bg-oat">
                     <Camera className="w-4 h-4 text-forest" />
-                    <span>{ngoDocFile ? ngoDocFile.name : 'Upload Registration Document'}</span>
+                    <span>{ngoDocFile ? ngoDocFile.name : 'Upload Registration / Darpan / 12A Proof'}</span>
                     <input
                       type="file"
                       accept="image/jpeg,image/png,image/webp"

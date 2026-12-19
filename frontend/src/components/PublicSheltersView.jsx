@@ -98,10 +98,10 @@ export default function PublicSheltersView({ onRequireAuth }) {
         </p>
         <button
           type="button"
-          onClick={() => onRequireAuth('Sign in with OTP to apply as a Partner Store, Verified NGO, or Volunteer Runner.')}
+          onClick={() => onRequireAuth('Sign in with Mobile OTP to register as an NGO, Partner Store, or Volunteer Runner.')}
           className="w-full bg-forest hover:bg-emerald-900 text-white font-bold py-2.5 rounded-xl flex items-center justify-center gap-1.5"
         >
-          Sign In to Apply or Claim Rescue Meals <ArrowRight className="w-4 h-4" />
+          Apply as Partner Store, NGO, or Runner <ArrowRight className="w-4 h-4" />
         </button>
       </div>
     </div>
