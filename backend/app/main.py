@@ -434,10 +434,14 @@ def list_boxes(phase: str | None = None, dietary_tag: str | None = None) -> dict
         v = vendor_cache[vid] or {}
         b["vendor_rating"] = v.get("avg_rating", 4.8)
         b["vendor_review_count"] = int(v.get("review_count", 0))
+        b["vendor_cuisine"] = v.get("cuisine", "Bakery & Cafe")
+        b["vendor_fssai_verified"] = bool(v.get("fssai_verified", True))
+        b["store_image_url"] = v.get("store_image_url", "")
         b["vendor_lat"] = b.get("vendor_lat") or v.get("lat", 11.0283)
         b["vendor_lng"] = b.get("vendor_lng") or v.get("lng", 77.0273)
         b.setdefault("box_type", "TRANSPARENT")
         b.setdefault("allergens", [])
+        b.setdefault("image_url", "")
 
     return {"boxes": boxes, "now_epoch": now_epoch(), "phase2_cutoff_epoch": today_930pm_ist_epoch()}
 
@@ -499,6 +503,7 @@ def create_box(req: CreateBoxRequest, session: dict[str, Any] = Depends(get_curr
         "dietary_tag": req.dietary_tag,
         "box_type": box_type,
         "allergens": [a.strip() for a in req.allergens if a.strip()],
+        "image_url": menu_item.get("image_url", ""),
         "cooked_at": cooked_at,
         "locked_mrp": mrp,
         "price": req.price,

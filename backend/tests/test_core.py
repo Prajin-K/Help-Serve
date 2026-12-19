@@ -37,7 +37,7 @@ class HelpServeCoreTests(unittest.TestCase):
         expired = self.client.post(
             "/api/boxes",
             headers=headers,
-            json={"item_id": "menu-2", "price": 100, "dietary_tag": "Pure Veg", "cooked_hours_ago": 5},
+            json={"item_id": "menu-3", "price": 84, "dietary_tag": "Jain", "cooked_hours_ago": 5},
         )
         self.assertEqual(expired.status_code, 400)
         self.assertIn("Safety Cutoff", expired.json()["detail"])

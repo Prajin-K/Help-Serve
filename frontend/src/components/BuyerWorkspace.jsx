@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Star,
   Clock,
@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Camera,
   ShieldAlert,
+  ShieldCheck,
   Ticket,
   Heart,
   Bell,
@@ -15,16 +16,21 @@ import {
   ArrowLeft,
   ChevronRight,
   Store,
+  Search,
 } from 'lucide-react';
 import { HelpServeAPI } from '../api/client';
 
-const FILTERS = ['All', 'Pure Veg', 'Jain Option', 'Eggless'];
+const STORE_FILTERS = ['All Stores', 'Pure Veg', 'Bakery & Cafe', 'Meals & Thalis', 'Following'];
+const IN_STORE_FILTERS = ['All', 'Transparent Box', 'Mystery Bag', 'Pure Veg', 'Eggless'];
 
 export default function BuyerWorkspace() {
   const [tab, setTab] = useState('EXPLORE'); // EXPLORE | ORDERS
   const [boxes, setBoxes] = useState([]);
-  const [filter, setFilter] = useState('All');
-  const [selectedVendorId, setSelectedVendorId] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [storeFilter, setStoreFilter] = useState('All Stores');
+  const [selectedStoreId, setSelectedStoreId] = useState(null);
+  const [inStoreFilter, setInStoreFilter] = useState('All');
+
   const [activeOrder, setActiveOrder] = useState(null);
   const [secondsLeft, setSecondsLeft] = useState(1200);
   const [inspected, setInspected] = useState(false);
@@ -70,9 +76,79 @@ export default function BuyerWorkspace() {
     return () => clearInterval(t);
   }, [activeOrder]);
 
-  const filtered = boxes.filter(
-    (b) => filter === 'All' || (b.dietary_tags || []).includes(filter)
+  // Group active Phase I boxes by store (vendor_id) using useMemo
+  const stores = useMemo(() => {
+    const map = new Map();
+    for (const box of boxes) {
+      const vid = box.vendor_id || box.vendor_name;
+      if (!map.has(vid)) {
+        map.set(vid, {
+          vendor_id: vid,
+          vendor_name: box.vendor_name,
+          area: box.area || 'Peelamedu, Coimbatore',
+          cuisine: box.vendor_cuisine || 'Bakery & Cafe',
+          fssai_verified: box.vendor_fssai_verified !== false,
+          rating: box.rating ?? 4.8,
+          review_count: box.review_count || 124,
+          cover_url: box.store_image_url || box.image_url,
+          boxes: [],
+          minPrice: box.price,
+          maxDiscountPct: Math.round(((box.locked_mrp - box.price) / box.locked_mrp) * 100),
+          summaryTags: new Set(),
+        });
+      }
+      const s = map.get(vid);
+      s.boxes.push(box);
+      s.minPrice = Math.min(s.minPrice, box.price);
+      s.maxDiscountPct = Math.max(
+        s.maxDiscountPct,
+        Math.round(((box.locked_mrp - box.price) / box.locked_mrp) * 100)
+      );
+      (box.dietary_tags || []).forEach((t) => s.summaryTags.add(t));
+      if (box.box_type === 'MYSTERY') s.summaryTags.add('Mystery Bag');
+    }
+    return Array.from(map.values());
+  }, [boxes]);
+
+  const filteredStores = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return stores.filter((st) => {
+      if (storeFilter === 'Following' && !followedVendors.includes(st.vendor_id)) return false;
+      if (storeFilter === 'Pure Veg' && !st.summaryTags.has('Pure Veg') && !st.summaryTags.has('Jain Option')) {
+        return false;
+      }
+      if (storeFilter === 'Bakery & Cafe' && !st.cuisine.toLowerCase().includes('bakery')) return false;
+      if (
+        storeFilter === 'Meals & Thalis' &&
+        !st.cuisine.toLowerCase().includes('indian') &&
+        !st.boxes.some((b) => b.category === 'HOT_MEAL')
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        st.vendor_name.toLowerCase().includes(q) ||
+        st.area.toLowerCase().includes(q) ||
+        st.cuisine.toLowerCase().includes(q) ||
+        st.boxes.some((b) => (b.title || '').toLowerCase().includes(q))
+      );
+    });
+  }, [stores, storeFilter, searchQuery, followedVendors]);
+
+  const selectedStore = useMemo(
+    () => stores.find((s) => s.vendor_id === selectedStoreId) || null,
+    [stores, selectedStoreId]
   );
+
+  const selectedStoreBoxes = useMemo(() => {
+    if (!selectedStore) return [];
+    return selectedStore.boxes.filter((b) => {
+      if (inStoreFilter === 'All') return true;
+      if (inStoreFilter === 'Transparent Box') return b.box_type !== 'MYSTERY';
+      if (inStoreFilter === 'Mystery Bag') return b.box_type === 'MYSTERY';
+      return (b.dietary_tags || []).includes(inStoreFilter);
+    });
+  }, [selectedStore, inStoreFilter]);
 
   async function handleToggleFollow(vendorId) {
     try {
@@ -98,6 +174,7 @@ export default function BuyerWorkspace() {
   async function handleReserve(box) {
     try {
       const order = await HelpServeAPI.reserveBox(box.box_id);
+      setBoxes((prev) => prev.filter((b) => b.box_id !== box.box_id));
       setActiveOrder({ ...order, box });
       setSecondsLeft(order.expires_in_seconds || 1200);
       setInspected(false);
@@ -160,6 +237,59 @@ export default function BuyerWorkspace() {
     } catch (err) {
       setToast(err.message);
     }
+  }
+
+  function renderComplaintModal() {
+    return (
+      <div className="fixed inset-0 bg-black/50 z-50 flex items-end sm:items-center justify-center p-4">
+        <form onSubmit={handleSubmitComplaint} className="bg-white rounded-2xl p-5 w-full max-w-sm space-y-3">
+          <h3 className="font-bold text-base flex items-center gap-1.5 text-red-700">
+            <ShieldAlert className="w-5 h-5" /> Complaint Box (₹0 Paid)
+          </h3>
+          <select
+            value={complaintCategory}
+            onChange={(e) => setComplaintCategory(e.target.value)}
+            className="w-full border rounded-xl p-2 text-xs"
+          >
+            <option value="SPOILED_OR_STALE">Spoiled / Stale Food</option>
+            <option value="BAIT_AND_SWITCH">Bait-and-Switch / Portion Mismatch</option>
+            <option value="DIETARY_VIOLATION">Wrong Dietary Tag (Veg/Jain/Eggless)</option>
+            <option value="FAKE_MRP">Inflated / Fake MRP</option>
+          </select>
+          <label className="flex items-center gap-2 border border-dashed rounded-xl p-3 text-xs cursor-pointer bg-oat">
+            <Camera className="w-4 h-4 text-tangerine" />
+            <span>{complaintPhoto ? complaintPhoto.name : 'Capture live evidence photo (S3)'}</span>
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => setComplaintPhoto(e.target.files?.[0] || null)}
+            />
+          </label>
+          <textarea
+            rows={2}
+            value={complaintDesc}
+            onChange={(e) => setComplaintDesc(e.target.value)}
+            placeholder="Describe what went wrong..."
+            className="w-full border rounded-xl p-2 text-xs"
+            required
+          />
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setShowComplaintModal(false)}
+              className="flex-1 py-2 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button className="flex-1 bg-red-600 text-white py-2 rounded-xl text-xs font-bold">
+              Submit to AI Audit
+            </button>
+          </div>
+        </form>
+      </div>
+    );
   }
 
   // SCREEN 3: Spot-Check & Pay Directly at Store Counter (NO QR Scanner)
@@ -237,7 +367,6 @@ export default function BuyerWorkspace() {
           Reject at Counter (₹0) / Complaint Box
         </button>
 
-        {/* Post-Pickup Rating Modal */}
         {showRatingModal && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-end sm:items-center justify-center p-4">
             <form onSubmit={handleSubmitReview} className="bg-white rounded-2xl p-5 w-full max-w-sm space-y-3">
@@ -271,61 +400,7 @@ export default function BuyerWorkspace() {
           </div>
         )}
 
-        {/* Complaint Box Modal */}
         {showComplaintModal && renderComplaintModal()}
-      </div>
-    );
-  }
-
-  function renderComplaintModal() {
-    return (
-      <div className="fixed inset-0 bg-black/50 z-50 flex items-end sm:items-center justify-center p-4">
-        <form onSubmit={handleSubmitComplaint} className="bg-white rounded-2xl p-5 w-full max-w-sm space-y-3">
-          <h3 className="font-bold text-base flex items-center gap-1.5 text-red-700">
-            <ShieldAlert className="w-5 h-5" /> Complaint Box (₹0 Paid)
-          </h3>
-          <select
-            value={complaintCategory}
-            onChange={(e) => setComplaintCategory(e.target.value)}
-            className="w-full border rounded-xl p-2 text-xs"
-          >
-            <option value="SPOILED_OR_STALE">Spoiled / Stale Food</option>
-            <option value="BAIT_AND_SWITCH">Bait-and-Switch / Portion Mismatch</option>
-            <option value="DIETARY_VIOLATION">Wrong Dietary Tag (Veg/Jain/Eggless)</option>
-            <option value="FAKE_MRP">Inflated / Fake MRP</option>
-          </select>
-          <label className="flex items-center gap-2 border border-dashed rounded-xl p-3 text-xs cursor-pointer bg-oat">
-            <Camera className="w-4 h-4 text-tangerine" />
-            <span>{complaintPhoto ? complaintPhoto.name : 'Capture live evidence photo (S3)'}</span>
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              onChange={(e) => setComplaintPhoto(e.target.files?.[0] || null)}
-            />
-          </label>
-          <textarea
-            rows={2}
-            value={complaintDesc}
-            onChange={(e) => setComplaintDesc(e.target.value)}
-            placeholder="Describe what went wrong..."
-            className="w-full border rounded-xl p-2 text-xs"
-            required
-          />
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setShowComplaintModal(false)}
-              className="flex-1 py-2 rounded-xl text-xs font-semibold"
-            >
-              Cancel
-            </button>
-            <button className="flex-1 bg-red-600 text-white py-2 rounded-xl text-xs font-bold">
-              Submit to AI Audit
-            </button>
-          </div>
-        </form>
       </div>
     );
   }
@@ -342,7 +417,7 @@ export default function BuyerWorkspace() {
             tab === 'EXPLORE' ? 'bg-espresso text-white' : 'text-espresso/70'
           }`}
         >
-          Explore Drops
+          Explore Stores
         </button>
         <button
           onClick={() => setTab('ORDERS')}
@@ -362,297 +437,330 @@ export default function BuyerWorkspace() {
       )}
 
       {tab === 'EXPLORE' ? (
-        <>
-          {/* Live Impact Strip */}
-          <div className="grid grid-cols-3 gap-2 text-center bg-white p-3 rounded-2xl border border-amber-900/10 shadow-sm">
-            <div>
-              <p className="text-[10px] text-espresso/60 font-semibold">Meals Rescued</p>
-              <p className="font-extrabold text-sm text-forest">{impact.meals_rescued}</p>
+        selectedStore ? (
+          /* LEVEL 2: STORE DETAIL VIEW (Foods Inside Selected Restaurant/Cafe) */
+          <div className="space-y-3.5">
+            <div className="sticky top-[116px] z-10 bg-oat/95 backdrop-blur py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedStoreId(null);
+                  setInStoreFilter('All');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-espresso bg-cream hover:bg-amber-100 px-3 py-1.5 rounded-full shadow-sm"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Back to Stores
+              </button>
             </div>
-            <div>
-              <p className="text-[10px] text-espresso/60 font-semibold flex items-center justify-center gap-1">
-                <Leaf className="w-3 h-3 text-forest" /> kg Saved
-              </p>
-              <p className="font-extrabold text-sm text-espresso">{impact.kg_food_saved} kg</p>
-            </div>
-            <div>
-              <p className="text-[10px] text-espresso/60 font-semibold">₹ Saved</p>
-              <p className="font-extrabold text-sm text-tangerine">₹{impact.inr_saved_by_students}</p>
-            </div>
-          </div>
 
-          {/* Flash Drop Alert Banner from Followed Stores */}
-          {!alertDismissed && dropAlerts.length > 0 && (
-            <div className="bg-orange-50 border border-tangerine/30 rounded-2xl p-3 flex items-start justify-between gap-2">
-              <div className="flex items-start gap-2 text-xs">
-                <Bell className="w-4 h-4 text-tangerine shrink-0 mt-0.5" />
+            {/* Store Banner Card */}
+            <div className="bg-white rounded-2xl overflow-hidden border border-amber-900/10 shadow-sm">
+              <div className="relative">
+                <img src={selectedStore.cover_url} alt={selectedStore.vendor_name} className="w-full h-32 object-cover" />
+                {selectedStore.fssai_verified && (
+                  <span className="absolute bottom-2.5 left-2.5 text-[10px] font-bold bg-forest text-white px-2.5 py-1 rounded-full inline-flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3" /> FSSAI Verified
+                  </span>
+                )}
+              </div>
+              <div className="p-4 flex items-start justify-between gap-2">
                 <div>
-                  <p className="font-bold text-espresso">Followed Store Flash Drop!</p>
-                  <p className="text-espresso/75 text-[11px]">
-                    {dropAlerts[0].vendor_name} dropped {dropAlerts.length} box(es) at {dropAlerts[0].discount_pct}% off!
+                  <h2 className="font-extrabold text-base text-espresso flex items-center gap-1.5">
+                    <Store className="w-4 h-4 text-tangerine" /> {selectedStore.vendor_name}
+                  </h2>
+                  <p className="text-[11px] text-espresso/65 mt-0.5">
+                    {selectedStore.area} • {selectedStore.cuisine}
                   </p>
                 </div>
-              </div>
-              <button onClick={() => setAlertDismissed(true)} className="text-espresso/50 hover:text-espresso">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
-          {/* Earned Phase I Rescue Coupons Quick Strip */}
-          {activeCoupons.length > 0 && (
-            <div className="bg-emerald-50 border border-forest/20 rounded-2xl p-3 space-y-1.5">
-              <p className="text-[11px] font-extrabold text-forest flex items-center gap-1.5">
-                <Ticket className="w-3.5 h-3.5 text-tangerine" /> Your Earned Rescue Coupons
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {activeCoupons.map((c) => (
-                  <span
-                    key={c.coupon_id}
-                    className="text-[11px] font-bold bg-white border border-forest/20 text-espresso px-2.5 py-1 rounded-lg"
-                  >
-                    {c.coupon_id} • ₹{c.discount_value} Off
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Dietary Filters */}
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {FILTERS.map((f) => (
-              <button
-                key={f}
-                onClick={() => setFilter(f)}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap border transition ${
-                  filter === f
-                    ? 'bg-espresso text-white border-espresso'
-                    : 'bg-white text-espresso/80 border-amber-900/15'
-                }`}
-              >
-                {f}
-              </button>
-            ))}
-          </div>
-
-          {/* Store-First Swiggy-Style Feed OR Inside Selected Store Menu */}
-          {(() => {
-            const storeMap = new Map();
-            for (const box of filtered) {
-              const vid = box.vendor_id || box.vendor_name;
-              if (!storeMap.has(vid)) {
-                storeMap.set(vid, {
-                  vendor_id: vid,
-                  vendor_name: box.vendor_name,
-                  area: box.area || 'Peelamedu, Coimbatore',
-                  rating: box.rating,
-                  review_count: box.review_count,
-                  image_url: box.image_url,
-                  boxes: [],
-                  minPrice: box.price,
-                  maxDiscountPct: Math.round(((box.locked_mrp - box.price) / box.locked_mrp) * 100),
-                  dietary_tags: new Set(),
-                });
-              }
-              const s = storeMap.get(vid);
-              s.boxes.push(box);
-              s.minPrice = Math.min(s.minPrice, box.price);
-              s.maxDiscountPct = Math.max(
-                s.maxDiscountPct,
-                Math.round(((box.locked_mrp - box.price) / box.locked_mrp) * 100)
-              );
-              (box.dietary_tags || []).forEach((t) => s.dietary_tags.add(t));
-            }
-            const stores = Array.from(storeMap.values());
-            const activeStore = selectedVendorId ? storeMap.get(selectedVendorId) : null;
-
-            if (filtered.length === 0) {
-              return (
-                <div className="bg-white rounded-2xl p-6 text-center text-xs text-espresso/60 border border-amber-900/10">
-                  No Phase I boxes available right now. Try switching filter or check Phase II after 9:30 PM IST.
-                </div>
-              );
-            }
-
-            if (activeStore) {
-              const isFollowed = followedVendors.includes(activeStore.vendor_id);
-              return (
-                <div className="space-y-3">
+                <div className="flex flex-col items-end gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setSelectedVendorId(null)}
-                    className="inline-flex items-center gap-1.5 text-xs font-bold text-espresso bg-cream hover:bg-amber-100 px-3 py-1.5 rounded-full"
+                    onClick={() => handleOpenReviews(selectedStore.vendor_id)}
+                    className="inline-flex items-center gap-1 text-xs font-bold bg-cream hover:bg-amber-100 px-2 py-1 rounded-lg"
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" /> Back to Cafes &amp; Bakeries
+                    <Star className="w-3 h-3 text-amber-500 fill-amber-500" /> {selectedStore.rating}
+                    <span className="text-[10px] text-espresso/60">({selectedStore.review_count})</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFollow(selectedStore.vendor_id)}
+                    className={`text-[10px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1 ${
+                      followedVendors.includes(selectedStore.vendor_id)
+                        ? 'bg-tangerine text-white'
+                        : 'bg-oat text-espresso border border-amber-900/15'
+                    }`}
+                  >
+                    <Heart className={`w-3 h-3 ${followedVendors.includes(selectedStore.vendor_id) ? 'fill-current' : ''}`} />
+                    {followedVendors.includes(selectedStore.vendor_id) ? 'Following' : 'Follow'}
+                  </button>
+                </div>
+              </div>
+            </div>
 
-                  {/* Store Header Banner */}
-                  <div className="bg-white rounded-2xl p-4 border border-amber-900/10 shadow-sm space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <h3 className="font-extrabold text-base text-espresso flex items-center gap-1.5">
-                          <Store className="w-4 h-4 text-tangerine" /> {activeStore.vendor_name}
-                        </h3>
-                        <p className="text-[11px] text-espresso/60">
-                          {activeStore.area} • {activeStore.boxes.length} surplus box(es) available
-                        </p>
+            {/* In-Store Filter Chips */}
+            <div className="flex gap-1.5 overflow-x-auto pb-1">
+              {IN_STORE_FILTERS.map((f) => (
+                <button
+                  key={f}
+                  onClick={() => setInStoreFilter(f)}
+                  className={`px-3 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap border transition ${
+                    inStoreFilter === f
+                      ? 'bg-espresso text-white border-espresso'
+                      : 'bg-white text-espresso/80 border-amber-900/15'
+                  }`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+
+            {/* Food Boxes Available at Selected Store */}
+            {selectedStoreBoxes.length === 0 ? (
+              <div className="bg-white rounded-2xl p-5 text-center text-xs text-espresso/60 border border-amber-900/10">
+                No boxes match &ldquo;{inStoreFilter}&rdquo; at this store.
+              </div>
+            ) : (
+              selectedStoreBoxes.map((box) => {
+                const discountPct = Math.round(((box.locked_mrp - box.price) / box.locked_mrp) * 100);
+                return (
+                  <div key={box.box_id} className="bg-white rounded-2xl overflow-hidden shadow-sm border border-amber-900/10">
+                    <div className="relative">
+                      <img src={box.image_url} alt={box.title} className="w-full h-36 object-cover" />
+                      <span className="absolute top-2.5 left-2.5 text-[10px] font-extrabold bg-espresso/85 text-white px-2.5 py-1 rounded-full">
+                        {box.box_type === 'MYSTERY' ? 'Mystery Bag' : 'Transparent Box'}
+                      </span>
+                    </div>
+
+                    <div className="p-4 space-y-2.5">
+                      <h3 className="font-bold text-sm text-espresso">{box.title}</h3>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {(box.dietary_tags || []).map((t) => (
+                          <span key={t} className="text-[10px] font-semibold bg-emerald-50 text-forest px-2 py-0.5 rounded-md">
+                            {t} (Vendor-declared)
+                          </span>
+                        ))}
+                        {(box.allergens || []).map((a) => (
+                          <span key={a} className="text-[10px] font-semibold bg-amber-50 text-amber-800 px-2 py-0.5 rounded-md">
+                            {a} (Vendor-declared)
+                          </span>
+                        ))}
+                        <span className="text-[10px] font-medium bg-oat text-espresso/70 px-2 py-0.5 rounded-md">
+                          Cooked at{' '}
+                          {new Date(box.cooked_at).toLocaleTimeString('en-IN', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            timeZone: 'Asia/Kolkata',
+                          })}{' '}
+                          IST (Vendor-declared)
+                        </span>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenReviews(activeStore.vendor_id)}
-                          className="inline-flex items-center gap-1 text-xs font-bold bg-cream hover:bg-amber-100 px-2 py-1 rounded-lg"
-                        >
-                          <Star className="w-3 h-3 text-amber-500 fill-amber-500" /> {activeStore.rating}
-                          <span className="text-[10px] text-espresso/60">({activeStore.review_count})</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleFollow(activeStore.vendor_id)}
-                          className={`text-[10px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1 ${
-                            isFollowed ? 'bg-tangerine text-white' : 'bg-oat text-espresso border border-amber-900/15'
-                          }`}
-                        >
-                          <Heart className={`w-3 h-3 ${isFollowed ? 'fill-current' : ''}`} />
-                          {isFollowed ? 'Following' : 'Follow'}
-                        </button>
+
+                      <div className="flex items-center justify-between pt-1">
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-xl font-extrabold text-tangerine">₹{box.price}</span>
+                          <span className="text-xs line-through text-espresso/45">MRP ₹{box.locked_mrp}</span>
+                        </div>
+                        <span className="text-[11px] font-bold bg-orange-100 text-tangerine px-2 py-0.5 rounded-md">
+                          {discountPct}% OFF
+                        </span>
                       </div>
+
+                      <button
+                        onClick={() => handleReserve(box)}
+                        className="w-full bg-tangerine hover:bg-orange-600 text-white font-bold py-2.5 rounded-xl text-sm shadow-sm transition"
+                      >
+                        Reserve for ₹0 (Inspect &amp; Pay at Counter)
+                      </button>
+                      <p className="text-[10px] text-center text-espresso/55">
+                        Held for 20 mins • Pay store directly after spot-checking
+                      </p>
                     </div>
                   </div>
+                );
+              })
+            )}
+          </div>
+        ) : (
+          /* LEVEL 1: RESTAURANT & CAFE DIRECTORY (Store-First) */
+          <>
+            {/* Live Impact Strip */}
+            <div className="grid grid-cols-3 gap-2 text-center bg-white p-3 rounded-2xl border border-amber-900/10 shadow-sm">
+              <div>
+                <p className="text-[10px] text-espresso/60 font-semibold">Meals Rescued</p>
+                <p className="font-extrabold text-sm text-forest">{impact.meals_rescued}</p>
+              </div>
+              <div>
+                <p className="text-[10px] text-espresso/60 font-semibold flex items-center justify-center gap-1">
+                  <Leaf className="w-3 h-3 text-forest" /> kg Saved
+                </p>
+                <p className="font-extrabold text-sm text-espresso">{impact.kg_food_saved} kg</p>
+              </div>
+              <div>
+                <p className="text-[10px] text-espresso/60 font-semibold">₹ Saved</p>
+                <p className="font-extrabold text-sm text-tangerine">₹{impact.inr_saved_by_students}</p>
+              </div>
+            </div>
 
-                  {/* Individual Surplus Food Boxes Inside This Store */}
-                  {activeStore.boxes.map((box) => {
-                    const discountPct = Math.round(((box.locked_mrp - box.price) / box.locked_mrp) * 100);
-                    return (
-                      <div key={box.box_id} className="bg-white rounded-2xl overflow-hidden shadow-sm border border-amber-900/10">
-                        <div className="relative">
-                          <img src={box.image_url} alt={box.title} className="w-full h-36 object-cover" />
-                          <span className="absolute top-2.5 left-2.5 text-[10px] font-extrabold bg-espresso/85 text-white px-2.5 py-1 rounded-full">
-                            {box.box_type === 'MYSTERY' ? 'Mystery Bag' : 'Transparent Box'}
-                          </span>
-                        </div>
-
-                        <div className="p-4 space-y-2.5">
-                          <h4 className="font-bold text-sm text-espresso">{box.title}</h4>
-
-                          <div className="flex flex-wrap gap-1.5">
-                            {(box.dietary_tags || []).map((t) => (
-                              <span key={t} className="text-[10px] font-semibold bg-emerald-50 text-forest px-2 py-0.5 rounded-md">
-                                {t} (Vendor-declared)
-                              </span>
-                            ))}
-                            {(box.allergens || []).map((a) => (
-                              <span key={a} className="text-[10px] font-semibold bg-amber-50 text-amber-800 px-2 py-0.5 rounded-md">
-                                {a} (Vendor-declared)
-                              </span>
-                            ))}
-                            <span className="text-[10px] font-medium bg-oat text-espresso/70 px-2 py-0.5 rounded-md">
-                              Cooked {new Date(box.cooked_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })} IST (Vendor-declared)
-                            </span>
-                          </div>
-
-                          <div className="flex items-center justify-between pt-1">
-                            <div className="flex items-baseline gap-2">
-                              <span className="text-xl font-extrabold text-tangerine">₹{box.price}</span>
-                              <span className="text-xs line-through text-espresso/45">MRP ₹{box.locked_mrp}</span>
-                            </div>
-                            <span className="text-[11px] font-bold bg-orange-100 text-tangerine px-2 py-0.5 rounded-md">
-                              {discountPct}% OFF
-                            </span>
-                          </div>
-
-                          <button
-                            onClick={() => handleReserve(box)}
-                            className="w-full bg-tangerine hover:bg-orange-600 text-white font-bold py-2.5 rounded-xl text-sm shadow-sm transition"
-                          >
-                            Reserve for ₹0 (Inspect &amp; Pay at Counter)
-                          </button>
-                          <p className="text-[10px] text-center text-espresso/55">
-                            Held for 20 mins • Pay store directly after spot-checking
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            }
-
-            // Store Directory Cards (First Screen — tap a Cafe/Bakery to see its available food)
-            return stores.map((st) => {
-              const isFollowed = followedVendors.includes(st.vendor_id);
-              return (
-                <div
-                  key={st.vendor_id}
-                  onClick={() => setSelectedVendorId(st.vendor_id)}
-                  className="bg-white rounded-2xl overflow-hidden shadow-sm border border-amber-900/10 cursor-pointer hover:border-tangerine/50 transition"
-                >
-                  <div className="relative">
-                    <img src={st.image_url} alt={st.vendor_name} className="w-full h-40 object-cover" />
-                    <span className="absolute top-2.5 left-2.5 text-[10px] font-extrabold bg-forest text-white px-2.5 py-1 rounded-full">
-                      {st.boxes.length} {st.boxes.length === 1 ? 'Box' : 'Boxes'} Available
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleToggleFollow(st.vendor_id);
-                      }}
-                      className={`absolute top-2.5 right-2.5 text-[10px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1 shadow-sm ${
-                        isFollowed ? 'bg-tangerine text-white' : 'bg-white/95 text-espresso'
-                      }`}
-                    >
-                      <Heart className={`w-3 h-3 ${isFollowed ? 'fill-current' : ''}`} />
-                      {isFollowed ? 'Following' : 'Follow'}
-                    </button>
+            {/* Flash Drop Alert Banner from Followed Stores */}
+            {!alertDismissed && dropAlerts.length > 0 && (
+              <div className="bg-orange-50 border border-tangerine/30 rounded-2xl p-3 flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2 text-xs">
+                  <Bell className="w-4 h-4 text-tangerine shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold text-espresso">Followed Store Flash Drop!</p>
+                    <p className="text-espresso/75 text-[11px]">
+                      {dropAlerts[0].vendor_name} dropped {dropAlerts.length} box(es) at {dropAlerts[0].discount_pct}% off!
+                    </p>
                   </div>
+                </div>
+                <button onClick={() => setAlertDismissed(true)} className="text-espresso/50 hover:text-espresso">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
-                  <div className="p-4 space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <h3 className="font-extrabold text-base text-espresso">{st.vendor_name}</h3>
-                        <p className="text-xs text-espresso/65">{st.area}</p>
-                      </div>
+            {/* Earned Phase I Rescue Coupons Quick Strip */}
+            {activeCoupons.length > 0 && (
+              <div className="bg-emerald-50 border border-forest/20 rounded-2xl p-3 space-y-1.5">
+                <p className="text-[11px] font-extrabold text-forest flex items-center gap-1.5">
+                  <Ticket className="w-3.5 h-3.5 text-tangerine" /> Your Earned Rescue Coupons
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeCoupons.map((c) => (
+                    <span
+                      key={c.coupon_id}
+                      className="text-[11px] font-bold bg-white border border-forest/20 text-espresso px-2.5 py-1 rounded-lg"
+                    >
+                      {c.coupon_id} • ₹{c.discount_value} Off
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Search Bar */}
+            <div className="flex items-center gap-2 bg-white border border-amber-900/15 rounded-xl px-3 py-2 shadow-sm">
+              <Search className="w-4 h-4 text-espresso/50" />
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search cafes, bakeries, areas, or dishes..."
+                className="w-full text-xs bg-transparent outline-none text-espresso placeholder:text-espresso/45"
+              />
+              {searchQuery && (
+                <button onClick={() => setSearchQuery('')} className="text-espresso/50 hover:text-espresso">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Store Filter Pills */}
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {STORE_FILTERS.map((f) => (
+                <button
+                  key={f}
+                  onClick={() => setStoreFilter(f)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap border transition ${
+                    storeFilter === f
+                      ? 'bg-espresso text-white border-espresso'
+                      : 'bg-white text-espresso/80 border-amber-900/15'
+                  }`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+
+            {/* One Clean Store Card per Restaurant / Cafe */}
+            {filteredStores.length === 0 ? (
+              <div className="bg-white rounded-2xl p-6 text-center text-xs text-espresso/60 border border-amber-900/10">
+                No matching stores have Phase I boxes right now. Try clearing filters or check Phase II after 9:30 PM IST.
+              </div>
+            ) : (
+              filteredStores.map((st) => {
+                const isFollowed = followedVendors.includes(st.vendor_id);
+                return (
+                  <div
+                    key={st.vendor_id}
+                    onClick={() => setSelectedStoreId(st.vendor_id)}
+                    className="bg-white rounded-2xl overflow-hidden shadow-sm border border-amber-900/10 cursor-pointer hover:border-tangerine/50 transition"
+                  >
+                    <div className="relative">
+                      <img src={st.cover_url} alt={st.vendor_name} className="w-full h-40 object-cover" />
+                      <span className="absolute top-2.5 left-2.5 text-[10px] font-extrabold bg-forest text-white px-2.5 py-1 rounded-full shadow-sm">
+                        {st.boxes.length} {st.boxes.length === 1 ? 'box' : 'boxes'} left tonight
+                      </span>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleOpenReviews(st.vendor_id);
+                          handleToggleFollow(st.vendor_id);
                         }}
-                        className="inline-flex items-center gap-1 text-xs font-bold bg-cream hover:bg-amber-100 px-2 py-1 rounded-lg"
-                        title="View verified reviews"
+                        className={`absolute top-2.5 right-2.5 text-[10px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1 shadow-sm ${
+                          isFollowed ? 'bg-tangerine text-white' : 'bg-white/95 text-espresso'
+                        }`}
                       >
-                        <Star className="w-3 h-3 text-amber-500 fill-amber-500" /> {st.rating}
-                        <span className="text-[10px] text-espresso/60">({st.review_count})</span>
+                        <Heart className={`w-3 h-3 ${isFollowed ? 'fill-current' : ''}`} />
+                        {isFollowed ? 'Following' : 'Follow'}
                       </button>
                     </div>
 
-                    <div className="flex flex-wrap gap-1.5">
-                      {Array.from(st.dietary_tags).map((t) => (
-                        <span key={t} className="text-[10px] font-semibold bg-emerald-50 text-forest px-2 py-0.5 rounded-md">
-                          {t} (Vendor-declared)
-                        </span>
-                      ))}
-                    </div>
+                    <div className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h3 className="font-extrabold text-base text-espresso">{st.vendor_name}</h3>
+                            {st.fssai_verified && (
+                              <span className="text-[10px] font-bold bg-emerald-50 text-forest px-1.5 py-0.5 rounded inline-flex items-center gap-0.5">
+                                <ShieldCheck className="w-3 h-3" /> FSSAI
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-espresso/65">
+                            {st.area} • {st.cuisine}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenReviews(st.vendor_id);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-bold bg-cream hover:bg-amber-100 px-2 py-1 rounded-lg shrink-0"
+                          title="View verified reviews"
+                        >
+                          <Star className="w-3 h-3 text-amber-500 fill-amber-500" /> {st.rating}
+                          <span className="text-[10px] text-espresso/60">({st.review_count})</span>
+                        </button>
+                      </div>
 
-                    <div className="flex items-center justify-between pt-1 border-t border-amber-900/10">
-                      <div>
-                        <span className="text-xs text-espresso/60">Starting from </span>
-                        <span className="text-lg font-extrabold text-tangerine">₹{st.minPrice}</span>
-                        <span className="ml-2 text-[10px] font-bold bg-orange-100 text-tangerine px-2 py-0.5 rounded-md">
-                          Up to {st.maxDiscountPct}% OFF
+                      <div className="flex flex-wrap gap-1.5">
+                        {Array.from(st.summaryTags).map((t) => (
+                          <span key={t} className="text-[10px] font-semibold bg-emerald-50 text-forest px-2 py-0.5 rounded-md">
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-between pt-2 border-t border-amber-900/10">
+                        <div>
+                          <span className="text-xs font-bold text-espresso">From ₹{st.minPrice}</span>
+                          <span className="ml-2 text-[10px] font-bold bg-orange-100 text-tangerine px-2 py-0.5 rounded-md">
+                            Up to {st.maxDiscountPct}% OFF
+                          </span>
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-xs font-extrabold text-tangerine">
+                          View Menu ({st.boxes.length} {st.boxes.length === 1 ? 'item' : 'items'}) <ChevronRight className="w-4 h-4" />
                         </span>
                       </div>
-                      <span className="inline-flex items-center gap-1 text-xs font-extrabold text-tangerine">
-                        View Menu <ChevronRight className="w-4 h-4" />
-                      </span>
                     </div>
                   </div>
-                </div>
-              );
-            });
-          })()}
-        </>
+                );
+              })
+            )}
+          </>
+        )
       ) : (
         /* MY ORDERS & COUPONS TAB */
         <div className="space-y-4">
@@ -679,7 +787,7 @@ export default function BuyerWorkspace() {
             </h3>
             {orders.length === 0 ? (
               <div className="bg-white rounded-2xl p-5 text-center text-xs text-espresso/60 border border-amber-900/10">
-                No orders yet. Reserve a Phase I box from Explore Drops!
+                No orders yet. Pick a store in Explore Stores to reserve a Phase I box!
               </div>
             ) : (
               orders.map((o) => (
