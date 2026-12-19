@@ -94,7 +94,7 @@ export default function PublicSheltersView({ onRequireAuth }) {
           <Navigation className="w-4 h-4 text-forest" /> Apply as Partner Store, NGO, or Runner
         </p>
         <p className="text-espresso/70">
-          Sign in with Mobile or Email OTP to apply for store FSSAI onboarding, NGO rescue claims, or Volunteer Runner pickups.
+          Sign in with Mobile OTP to apply for store FSSAI onboarding, NGO rescue claims, or Volunteer Runner pickups.
         </p>
         <button
           type="button"

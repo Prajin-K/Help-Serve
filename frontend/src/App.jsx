@@ -314,7 +314,7 @@ export default function App() {
             </div>
 
             <button
-              onClick={() => openAuthPrompt('Sign in with Mobile or Email OTP to reserve boxes or apply as a partner.')}
+              onClick={() => openAuthPrompt('Sign in with Mobile OTP to reserve boxes or apply as a partner.')}
               className="bg-tangerine hover:bg-orange-600 text-white text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1 shadow-sm"
             >
               <LogIn className="w-3.5 h-3.5" /> Sign In / Join

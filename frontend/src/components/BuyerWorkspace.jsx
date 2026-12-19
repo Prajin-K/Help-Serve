@@ -825,7 +825,7 @@ export default function BuyerWorkspace({ guestMode = false, onRequireAuth = null
           <div className="space-y-1">
             <p className="text-sm font-extrabold text-espresso">Your Orders &amp; Rescue Coupons</p>
             <p className="text-xs text-espresso/65">
-              Sign in with Mobile or Email OTP to track 20-minute counter holds, pickup OTPs, and Phase I coupons.
+              Sign in with Mobile OTP to track 20-minute counter holds, pickup OTPs, and Phase I coupons.
             </p>
           </div>
           <button

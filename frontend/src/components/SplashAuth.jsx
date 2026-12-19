@@ -1,12 +1,10 @@
 import React, { useState } from 'react';
-import { Utensils, ArrowRight, ArrowLeft, Phone, Mail, ShieldCheck, User, MapPin } from 'lucide-react';
+import { Utensils, ArrowRight, ArrowLeft, Phone, ShieldCheck, User, MapPin } from 'lucide-react';
 import { HelpServeAPI, setAuthToken } from '../api/client';
 import LegalPrivacyModal from './LegalPrivacyModal';
 
 export default function SplashAuth({ onAuthenticated, onBackToExplore = null, authPrompt = '' }) {
-  const [channel, setChannel] = useState('PHONE'); // PHONE | EMAIL
   const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [area, setArea] = useState('Coimbatore');
   const [dpdpConsent, setDpdpConsent] = useState(false);
@@ -26,8 +24,8 @@ export default function SplashAuth({ onAuthenticated, onBackToExplore = null, au
     setLoading(true);
     try {
       await HelpServeAPI.requestOtp({
-        phone: channel === 'PHONE' ? phone : '',
-        email: channel === 'EMAIL' ? email : '',
+        phone,
+        email: '',
         name,
         area,
         accepted_dpdp_consent: dpdpConsent,
@@ -46,8 +44,8 @@ export default function SplashAuth({ onAuthenticated, onBackToExplore = null, au
     setLoading(true);
     try {
       const res = await HelpServeAPI.verifyOtp({
-        phone: channel === 'PHONE' ? phone : '',
-        email: channel === 'EMAIL' ? email : '',
+        phone,
+        email: '',
         otp,
       });
       setAuthToken(res.token);
@@ -103,63 +101,19 @@ export default function SplashAuth({ onAuthenticated, onBackToExplore = null, au
           </p>
         </div>
 
-        {/* Auth Channel Toggle (Phone SMS OTP or Email OTP for zero-cost launch) */}
-        <div className="grid grid-cols-2 gap-1.5 bg-white/10 backdrop-blur p-1 rounded-xl">
-          <button
-            type="button"
-            onClick={() => {
-              setChannel('PHONE');
-              setOtpSent(false);
-              setError('');
-            }}
-            className={`py-1.5 rounded-lg text-xs font-semibold transition ${
-              channel === 'PHONE' ? 'bg-tangerine text-white' : 'text-amber-100/80 hover:bg-white/10'
-            }`}
-          >
-            Mobile OTP
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setChannel('EMAIL');
-              setOtpSent(false);
-              setError('');
-            }}
-            className={`py-1.5 rounded-lg text-xs font-semibold transition ${
-              channel === 'EMAIL' ? 'bg-tangerine text-white' : 'text-amber-100/80 hover:bg-white/10'
-            }`}
-          >
-            Email OTP
-          </button>
-        </div>
-
         {!otpSent ? (
           <form onSubmit={handleRequestOtp} className="space-y-2.5">
-            {channel === 'PHONE' ? (
-              <div className="flex items-center gap-2 bg-white/10 border border-white/20 rounded-xl px-3 py-2.5">
-                <Phone className="w-4 h-4 text-amber-300" />
-                <input
-                  type="tel"
-                  required
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+91 98765 43210"
-                  className="bg-transparent w-full text-sm text-white placeholder-white/50 outline-none"
-                />
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 bg-white/10 border border-white/20 rounded-xl px-3 py-2.5">
-                <Mail className="w-4 h-4 text-amber-300" />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="bg-transparent w-full text-sm text-white placeholder-white/50 outline-none"
-                />
-              </div>
-            )}
+            <div className="flex items-center gap-2 bg-white/10 border border-white/20 rounded-xl px-3 py-2.5">
+              <Phone className="w-4 h-4 text-amber-300" />
+              <input
+                type="tel"
+                required
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+91 98765 43210"
+                className="bg-transparent w-full text-sm text-white placeholder-white/50 outline-none"
+              />
+            </div>
 
             <div className="grid grid-cols-2 gap-2">
               <div className="flex items-center gap-2 bg-white/10 border border-white/20 rounded-xl px-3 py-2">
@@ -225,7 +179,7 @@ export default function SplashAuth({ onAuthenticated, onBackToExplore = null, au
           <form onSubmit={handleVerifyOtp} className="space-y-3">
             <p className="text-xs text-amber-200 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5" />
-              Enter the 6-digit verification code sent to {channel === 'PHONE' ? phone : email}
+              Enter the 6-digit verification code sent to {phone}
             </p>
             <input
               type="text"
@@ -251,7 +205,7 @@ export default function SplashAuth({ onAuthenticated, onBackToExplore = null, au
               }}
               className="w-full text-xs text-amber-200/80 underline"
             >
-              Change {channel === 'PHONE' ? 'mobile number' : 'email'}
+              Change mobile number
             </button>
           </form>
         )}
