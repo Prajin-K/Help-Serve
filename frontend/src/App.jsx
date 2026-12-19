@@ -14,12 +14,14 @@ import {
   Trash2,
   MapPin,
   Camera,
+  LogIn,
 } from 'lucide-react';
 import SplashAuth from './components/SplashAuth';
 import BuyerWorkspace from './components/BuyerWorkspace';
 import ProviderWorkspace from './components/ProviderWorkspace';
 import NgoRunnerWorkspace from './components/NgoRunnerWorkspace';
 import AdminReviewQueue from './components/AdminReviewQueue';
+import PublicSheltersView from './components/PublicSheltersView';
 import LegalPrivacyModal, { LegalContent } from './components/LegalPrivacyModal';
 import { HelpServeAPI, setAuthToken, getAuthToken } from './api/client';
 
@@ -43,6 +45,9 @@ export default function App() {
 
   const [user, setUser] = useState(null);
   const [role, setRole] = useState('BUYER');
+  const [guestTab, setGuestTab] = useState('EXPLORE'); // EXPLORE | SHELTERS
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authPrompt, setAuthPrompt] = useState('');
   const [cognitoGroups, setCognitoGroups] = useState([]);
   const [bootstrapping, setBootstrapping] = useState(Boolean(getAuthToken()));
   const [countdown, setCountdown] = useState(getISTCountdown());
@@ -209,8 +214,17 @@ export default function App() {
     }
   }
 
+  function openAuthPrompt(message = '') {
+    setAuthPrompt(message);
+    setAuthModalOpen(true);
+  }
+
   async function handleSendChat(e, overrideText = null) {
     if (e) e.preventDefault();
+    if (!user) {
+      openAuthPrompt('Sign in with OTP to chat with Help&Serve Care AI.');
+      return;
+    }
     const text = (overrideText ?? chatInput).trim();
     if (!text || chatBusy) return;
     const next = [...chatMessages, { sender: 'user', text }];
@@ -268,15 +282,89 @@ export default function App() {
     );
   }
 
-  if (!user) {
+  if (!user && authModalOpen) {
     return (
       <SplashAuth
+        authPrompt={authPrompt}
+        onBackToExplore={() => setAuthModalOpen(false)}
         onAuthenticated={({ user: u, activeRole, cognitoGroups: grps }) => {
           setUser(u);
           setCognitoGroups(grps || []);
           setRole(activeRole === 'NGO' || activeRole === 'RUNNER' ? 'NGO_RUNNER' : activeRole || 'BUYER');
+          setAuthModalOpen(false);
+          setAuthPrompt('');
         }}
       />
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-oat flex flex-col max-w-md mx-auto shadow-xl border-x border-amber-900/10 relative">
+        <header className="sticky top-0 z-20 bg-oat/95 backdrop-blur border-b border-amber-900/10 px-4 py-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-tangerine text-white flex items-center justify-center shadow-sm">
+                <Utensils className="w-4 h-4" />
+              </div>
+              <div>
+                <h1 className="font-extrabold text-base leading-none text-espresso">Help&amp;Serve</h1>
+                <p className="text-[11px] text-amber-900/60">Coimbatore • Save Food, Feed India</p>
+              </div>
+            </div>
+
+            <button
+              onClick={() => openAuthPrompt('Sign in with Mobile or Email OTP to reserve boxes or apply as a partner.')}
+              className="bg-tangerine hover:bg-orange-600 text-white text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1 shadow-sm"
+            >
+              <LogIn className="w-3.5 h-3.5" /> Sign In / Join
+            </button>
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-1 bg-cream p-1 rounded-xl">
+            <button
+              onClick={() => setGuestTab('EXPLORE')}
+              className={`text-xs font-bold py-1.5 rounded-lg transition ${
+                guestTab === 'EXPLORE' ? 'bg-espresso text-white shadow-sm' : 'text-espresso/75'
+              }`}
+            >
+              Explore Stores
+            </button>
+            <button
+              onClick={() => setGuestTab('SHELTERS')}
+              className={`text-xs font-bold py-1.5 rounded-lg transition ${
+                guestTab === 'SHELTERS' ? 'bg-forest text-white shadow-sm' : 'text-espresso/75'
+              }`}
+            >
+              Night Shelters
+            </button>
+          </div>
+        </header>
+
+        <div
+          className={`px-4 py-2 text-xs font-semibold flex items-center justify-between ${
+            countdown.isPhase2 ? 'bg-espresso text-amber-200' : 'bg-forest text-white'
+          }`}
+        >
+          <span className="flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5" />
+            {countdown.label}
+          </span>
+          <ShieldCheck className="w-4 h-4 opacity-80" />
+        </div>
+
+        <main className="flex-1 p-4 pb-20">
+          {guestTab === 'EXPLORE' ? (
+            <BuyerWorkspace
+              guestMode
+              onRequireAuth={openAuthPrompt}
+              onOpenPartnerModal={() => openAuthPrompt('Sign in with OTP first, then submit your store FSSAI license in Account Settings.')}
+            />
+          ) : (
+            <PublicSheltersView onRequireAuth={openAuthPrompt} />
+          )}
+        </main>
+      </div>
     );
   }
 

@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Utensils, ArrowRight, Phone, Mail, ShieldCheck, User, MapPin } from 'lucide-react';
+import { Utensils, ArrowRight, ArrowLeft, Phone, Mail, ShieldCheck, User, MapPin } from 'lucide-react';
 import { HelpServeAPI, setAuthToken } from '../api/client';
 import LegalPrivacyModal from './LegalPrivacyModal';
 
-export default function SplashAuth({ onAuthenticated }) {
+export default function SplashAuth({ onAuthenticated, onBackToExplore = null, authPrompt = '' }) {
   const [channel, setChannel] = useState('PHONE'); // PHONE | EMAIL
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -73,10 +73,26 @@ export default function SplashAuth({ onAuthenticated }) {
       <div className="absolute inset-0 bg-gradient-to-t from-espresso via-espresso/85 to-transparent" />
 
       <div className="relative z-10 p-6 space-y-4">
+        {onBackToExplore && (
+          <button
+            type="button"
+            onClick={onBackToExplore}
+            className="inline-flex items-center gap-1.5 bg-white/15 hover:bg-white/25 backdrop-blur px-3 py-1.5 rounded-full text-xs font-bold text-amber-200 transition"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Store Directory
+          </button>
+        )}
+
         <div className="inline-flex items-center gap-2 bg-white/15 backdrop-blur px-3 py-1.5 rounded-full text-xs font-semibold">
           <Utensils className="w-3.5 h-3.5 text-amber-300" />
           <span>Help&amp;Serve • Save Food, Feed India</span>
         </div>
+
+        {authPrompt && (
+          <div className="bg-amber-400/20 border border-amber-300/40 text-amber-100 rounded-xl px-3 py-2 text-xs font-semibold">
+            {authPrompt}
+          </div>
+        )}
 
         <div>
           <h1 className="text-4xl font-extrabold leading-tight tracking-tight">

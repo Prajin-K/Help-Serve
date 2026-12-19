@@ -24,7 +24,7 @@ import { HelpServeAPI } from '../api/client';
 const STORE_FILTERS = ['All Stores', 'Pure Veg', 'Bakery & Cafe', 'Meals & Thalis', 'Following'];
 const IN_STORE_FILTERS = ['All', 'Transparent Box', 'Mystery Bag', 'Pure Veg', 'Eggless'];
 
-export default function BuyerWorkspace({ onOpenPartnerModal }) {
+export default function BuyerWorkspace({ guestMode = false, onRequireAuth = null, onOpenPartnerModal }) {
   const [tab, setTab] = useState('EXPLORE'); // EXPLORE | ORDERS
   const [boxes, setBoxes] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -59,15 +59,17 @@ export default function BuyerWorkspace({ onOpenPartnerModal }) {
     HelpServeAPI.getBoxes('PHASE_1', geoOverride || gpsCoords || {})
       .then(setBoxes)
       .catch((e) => setToast(e.message));
-    HelpServeAPI.getCoupons().then(setCoupons).catch(() => {});
-    HelpServeAPI.getOrders().then(setOrders).catch(() => {});
     HelpServeAPI.getImpactStats().then(setImpact).catch(() => {});
-    HelpServeAPI.getDropAlerts()
-      .then((res) => {
-        setDropAlerts(res.alerts || []);
-        setFollowedVendors(res.followed_vendors || []);
-      })
-      .catch(() => {});
+    if (!guestMode) {
+      HelpServeAPI.getCoupons().then(setCoupons).catch(() => {});
+      HelpServeAPI.getOrders().then(setOrders).catch(() => {});
+      HelpServeAPI.getDropAlerts()
+        .then((res) => {
+          setDropAlerts(res.alerts || []);
+          setFollowedVendors(res.followed_vendors || []);
+        })
+        .catch(() => {});
+    }
   }
 
   useEffect(() => {
@@ -171,6 +173,10 @@ export default function BuyerWorkspace({ onOpenPartnerModal }) {
   }, [selectedStore, inStoreFilter]);
 
   async function handleToggleFollow(vendorId) {
+    if (guestMode) {
+      onRequireAuth?.('Sign in with OTP to follow stores and get Flash Drop alerts.');
+      return;
+    }
     try {
       const res = await HelpServeAPI.toggleFollowVendor(vendorId);
       setFollowedVendors(res.followed_vendors || []);
@@ -192,6 +198,10 @@ export default function BuyerWorkspace({ onOpenPartnerModal }) {
   }
 
   async function handleReserve(box) {
+    if (guestMode) {
+      onRequireAuth?.(`Sign in with OTP to reserve "${box.title}" for ₹0 (pay store at counter after spot-check).`);
+      return;
+    }
     try {
       const order = await HelpServeAPI.reserveBox(box.box_id);
       setBoxes((prev) => prev.filter((b) => b.box_id !== box.box_id));
@@ -806,6 +816,24 @@ export default function BuyerWorkspace({ onOpenPartnerModal }) {
             )}
           </>
         )
+      ) : guestMode ? (
+        /* SIGN-IN GATE FOR GUEST ORDERS & COUPONS TAB */
+        <div className="bg-white rounded-2xl p-6 text-center space-y-3 border border-amber-900/10 shadow-sm">
+          <Ticket className="w-8 h-8 text-tangerine mx-auto" />
+          <div className="space-y-1">
+            <p className="text-sm font-extrabold text-espresso">Your Orders &amp; Rescue Coupons</p>
+            <p className="text-xs text-espresso/65">
+              Sign in with Mobile or Email OTP to track 20-minute counter holds, pickup OTPs, and Phase I coupons.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRequireAuth?.('Sign in to view your active reservations and earned coupons.')}
+            className="bg-tangerine hover:bg-orange-600 text-white text-xs font-bold px-5 py-2.5 rounded-xl"
+          >
+            Sign In to Continue
+          </button>
+        </div>
       ) : (
         /* MY ORDERS & COUPONS TAB */
         <div className="space-y-4">
