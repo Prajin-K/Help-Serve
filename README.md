@@ -9,7 +9,7 @@
 [![Tests](https://img.shields.io/badge/Pytest-6%2F6%20Passing-16A34A?style=for-the-badge&logo=pytest&logoColor=white)](backend/tests/test_core.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2C1A0E?style=for-the-badge)](LICENSE)
 
-[**Try the Live App**](https://helpandserve.amplify.app) · [**API Health Check**](https://3bzkhpc0x5.execute-api.ap-southeast-2.amazonaws.com/health) · [**Watch Demo Video**]([PASTE_YOUR_YOUTUBE_LINK_HERE])
+[**Try the Live App**](https://helpandserve.amplify.app) · [**API Health Check**](https://3bzkhpc0x5.execute-api.ap-southeast-2.amazonaws.com/health) · [**Watch Demo Video**](https://www.youtube.com/watch?v=JeUZZ4EdXS4)
 
 </div>
 
@@ -56,7 +56,7 @@ Most charity-only apps fail because small bakeries and cafes cannot afford to ab
 | **Live Installable PWA (AWS Amplify)** | https://helpandserve.amplify.app |
 | **Live Serverless API (AWS SAM · `ap-southeast-2`)** | https://3bzkhpc0x5.execute-api.ap-southeast-2.amazonaws.com/health |
 | **Public GitHub Repository** | https://github.com/Prajin-K/Help-Serve |
-| **Demo Video (< 3 min)** | `[PASTE_YOUR_YOUTUBE_LINK_HERE]` |
+| **Demo Video (< 3 min)** | https://www.youtube.com/watch?v=JeUZZ4EdXS4 |
 
 > **Instant Judge Access:** Opening [`https://helpandserve.amplify.app`](https://helpandserve.amplify.app) immediately loads the **live Coimbatore Store Directory** (Warm Hearth Bakery & Cafe, Kovai Spice Kitchen, Anand Sweets & Savouries) and the **live Night Shelters Google Map** in read-only mode—no sign-in wall blocking discovery.
 >
