@@ -31,7 +31,7 @@ from .config import (
 )
 from .db import ConditionalCheckFailed, hash_otp, haversine_km, store
 from .logging_utils import get_logger, log_event
-from .main_deps import get_current_session
+from .main_deps import get_current_session, get_optional_session
 from .notifications import send_otp_email, send_otp_sms, send_push_notification
 from .routers.admin_routes import router as admin_router
 from .routers.pwa_routes import router as pwa_router
@@ -790,21 +790,32 @@ def list_coupons(session: dict[str, Any] = Depends(get_current_session)) -> list
     return store.list_coupons(session["user"]["user_id"])
 
 
+@app.post("/api/care-ai/chat")
 @app.post("/api/assistant/chat")
-def assistant_chat(
+def care_ai_chat(
     req: AssistantChatRequest,
-    session: dict[str, Any] = Depends(get_current_session),
+    request: Request,
+    session: dict[str, Any] | None = Depends(get_optional_session),
 ) -> dict[str, Any]:
     run_waterfall_tick()
-    uid = session["user"]["user_id"]
-    role = session["active_role"]
+    ip = _extract_ip(request)
     boxes = store.list_boxes()
-    all_orders = store.list_orders()
-    user_orders = [o for o in all_orders if o["claimer_id"] == uid or o["vendor_id"] == uid]
-    coupons = store.list_coupons(uid)
+    if session:
+        uid = session["user"]["user_id"]
+        role = session["active_role"]
+        all_orders = store.list_orders()
+        user_orders = [o for o in all_orders if o["claimer_id"] == uid or o["vendor_id"] == uid]
+        coupons = store.list_coupons(uid)
+        chat_user = session["user"]
+    else:
+        role = "GUEST"
+        user_orders = []
+        coupons = []
+        chat_user = {"user_id": f"guest:{ip}", "name": "Guest"}
+
     return run_support_agent(
         message=req.message.strip(),
-        user=session["user"],
+        user=chat_user,
         active_role=role,
         boxes=boxes,
         orders=user_orders,

@@ -52,6 +52,18 @@ def get_current_session(
     }
 
 
+def get_optional_session(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any] | None:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    try:
+        return get_current_session(request=request, authorization=authorization)
+    except HTTPException:
+        return None
+
+
 def require_owner_admin(
     session: dict[str, Any] = Depends(get_current_session),
 ) -> dict[str, Any]:

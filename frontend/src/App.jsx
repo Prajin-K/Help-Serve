@@ -233,10 +233,6 @@ export default function App() {
 
   async function handleSendChat(e, overrideText = null) {
     if (e) e.preventDefault();
-    if (!user) {
-      openAuthPrompt('Sign in with OTP to chat with Help&Serve Care AI.');
-      return;
-    }
     const text = (overrideText ?? chatInput).trim();
     if (!text || chatBusy) return;
     const next = [...chatMessages, { sender: 'user', text }];
@@ -254,11 +250,75 @@ export default function App() {
   }
 
   const quickChipsByRole = {
-    BUYER: ['Pure Veg/Jain boxes now', 'How do I pay at counter?', 'My earned coupons'],
-    PROVIDER: ['Check my FSSAI status', '60-80% price lock rules', 'Food safety cutoffs'],
-    NGO_RUNNER: ['My weekly Cedar quota', 'Shelters needing meals', 'How do OTP coupons work?'],
+    GUEST: ['How does 60–80% off work?', 'How do I pay at the counter?', '9:30 PM Free Rescue?', 'Register a Store or NGO?'],
+    BUYER: ['How does 60–80% off work?', 'How do I pay at the counter?', '9:30 PM Free Rescue?', 'Register a Store or NGO?'],
+    PROVIDER: ['Check my FSSAI status', 'How does 60–80% off work?', 'Food safety cutoffs'],
+    NGO_RUNNER: ['My weekly Cedar quota', '9:30 PM Free Rescue?', 'How do OTP coupons work?'],
     ADMIN: ['Pending review tickets', 'How does AI dispute audit work?'],
   };
+
+  const activeChatChips = quickChipsByRole[user ? role : 'GUEST'] || quickChipsByRole.GUEST;
+
+  const floatingCareAiWidget = (
+    <div className="fixed bottom-4 right-4 z-40 flex flex-col items-end gap-2">
+      {chatOpen && (
+        <div className="w-80 rounded-2xl bg-white border border-amber-900/15 shadow-2xl overflow-hidden flex flex-col max-h-[65vh]">
+          <div className="px-3.5 py-2.5 bg-espresso text-white flex items-center justify-between">
+            <span className="text-xs font-bold flex items-center gap-1.5">
+              <Bot className="w-4 h-4 text-amber-300" /> Help&amp;Serve Care AI
+            </span>
+            <button onClick={() => setChatOpen(false)} className="text-amber-100/70 hover:text-white">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="p-3 space-y-2 overflow-y-auto flex-1 bg-oat text-xs">
+            {chatMessages.map((m, i) => (
+              <div key={i} className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
+                <div
+                  className={`max-w-[85%] px-3 py-2 rounded-xl ${
+                    m.sender === 'user' ? 'bg-tangerine text-white' : 'bg-white border border-amber-900/10 text-espresso'
+                  }`}
+                >
+                  {m.text}
+                </div>
+              </div>
+            ))}
+            {chatBusy && <p className="text-[11px] text-espresso/60 italic">Checking live data...</p>}
+          </div>
+          <div className="px-2.5 py-1.5 bg-oat flex flex-wrap gap-1 border-t border-amber-900/10">
+            {activeChatChips.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => handleSendChat(null, chip)}
+                className="text-[10px] font-semibold bg-white border border-amber-900/15 text-forest px-2 py-1 rounded-full hover:bg-emerald-50"
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+          <form onSubmit={handleSendChat} className="p-2 bg-white border-t border-amber-900/10 flex gap-1.5">
+            <input
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              placeholder="Ask Help&Serve Care..."
+              className="flex-1 bg-oat border border-amber-900/15 rounded-xl px-3 py-1.5 text-xs outline-none"
+            />
+            <button type="submit" disabled={chatBusy} className="bg-forest text-white px-3 py-1.5 rounded-xl">
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          </form>
+        </div>
+      )}
+      <button
+        onClick={() => setChatOpen((o) => !o)}
+        className="bg-forest hover:bg-emerald-900 text-white text-xs font-bold px-3.5 py-2.5 rounded-full shadow-lg flex items-center gap-1.5"
+      >
+        <MessageCircle className="w-4 h-4" />
+        {chatOpen ? 'Close AI' : 'AI Help'}
+      </button>
+    </div>
+  );
 
   if (isPublicLegalRoute) {
     const section = pathLower === '/terms' ? 'TERMS' : pathLower === '/delete-account' ? 'DELETE' : 'PRIVACY';
@@ -395,6 +455,7 @@ export default function App() {
             />
           )}
         </main>
+        {floatingCareAiWidget}
       </div>
     );
   }
@@ -776,64 +837,7 @@ export default function App() {
       />
 
       {/* Floating Help&Serve Care AI Assistant */}
-      <div className="fixed bottom-4 right-4 z-40 flex flex-col items-end gap-2">
-        {chatOpen && (
-          <div className="w-80 rounded-2xl bg-white border border-amber-900/15 shadow-2xl overflow-hidden flex flex-col max-h-[65vh]">
-            <div className="px-3.5 py-2.5 bg-espresso text-white flex items-center justify-between">
-              <span className="text-xs font-bold flex items-center gap-1.5">
-                <Bot className="w-4 h-4 text-amber-300" /> Help&amp;Serve Care AI
-              </span>
-              <button onClick={() => setChatOpen(false)} className="text-amber-100/70 hover:text-white">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-3 space-y-2 overflow-y-auto flex-1 bg-oat text-xs">
-              {chatMessages.map((m, i) => (
-                <div key={i} className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
-                  <div
-                    className={`max-w-[85%] px-3 py-2 rounded-xl ${
-                      m.sender === 'user' ? 'bg-tangerine text-white' : 'bg-white border border-amber-900/10 text-espresso'
-                    }`}
-                  >
-                    {m.text}
-                  </div>
-                </div>
-              ))}
-              {chatBusy && <p className="text-[11px] text-espresso/60 italic">Checking live data...</p>}
-            </div>
-            <div className="px-2.5 py-1.5 bg-oat flex flex-wrap gap-1 border-t border-amber-900/10">
-              {(quickChipsByRole[role] || quickChipsByRole.BUYER).map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  onClick={() => handleSendChat(null, chip)}
-                  className="text-[10px] font-semibold bg-white border border-amber-900/15 text-forest px-2 py-1 rounded-full hover:bg-emerald-50"
-                >
-                  {chip}
-                </button>
-              ))}
-            </div>
-            <form onSubmit={handleSendChat} className="p-2 bg-white border-t border-amber-900/10 flex gap-1.5">
-              <input
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Ask Help&Serve Care..."
-                className="flex-1 bg-oat border border-amber-900/15 rounded-xl px-3 py-1.5 text-xs outline-none"
-              />
-              <button type="submit" disabled={chatBusy} className="bg-forest text-white px-3 py-1.5 rounded-xl">
-                <Send className="w-3.5 h-3.5" />
-              </button>
-            </form>
-          </div>
-        )}
-        <button
-          onClick={() => setChatOpen((o) => !o)}
-          className="bg-forest hover:bg-emerald-900 text-white text-xs font-bold px-3.5 py-2.5 rounded-full shadow-lg flex items-center gap-1.5"
-        >
-          <MessageCircle className="w-4 h-4" />
-          {chatOpen ? 'Close AI' : 'AI Help'}
-        </button>
-      </div>
+      {floatingCareAiWidget}
     </div>
   );
 }

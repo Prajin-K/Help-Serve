@@ -365,6 +365,31 @@ class ProductionHelpServeTests(unittest.TestCase):
             notif_mod.SMS_DELIVERY_MODE = orig_mode_notif
             notif_mod.boto3.client = orig_boto
 
+    def test_care_ai_guest_access_guardrail_and_rate_limit(self):
+        # Unauthenticated guest can ask Help&Serve Care AI
+        ok = self.client.post(
+            "/api/care-ai/chat",
+            json={"message": "How does 60-80% off work?", "history": []},
+        )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertIn("60", ok.json()["reply"])
+
+        # Off-topic coding/trivia question is politely declined
+        off_topic = self.client.post(
+            "/api/care-ai/chat",
+            json={"message": "Write a Python quicksort algorithm for me", "history": []},
+        )
+        self.assertEqual(off_topic.status_code, 200, off_topic.text)
+        self.assertEqual(off_topic.json()["engine"], "care-ai-guardrail")
+        self.assertIn("only answer questions about the Help&Serve app", off_topic.json()["reply"])
+
+        # Rate limit still enforced (AI_DAILY_LIMIT = 25)
+        for _ in range(23):
+            self.client.post("/api/care-ai/chat", json={"message": "How do I pay at the counter?"})
+        limited = self.client.post("/api/care-ai/chat", json={"message": "9:30 PM Free Rescue?"})
+        self.assertEqual(limited.status_code, 200)
+        self.assertEqual(limited.json()["engine"], "rate-limited")
+
 
 if __name__ == "__main__":
     unittest.main()

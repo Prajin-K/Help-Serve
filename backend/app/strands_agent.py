@@ -219,6 +219,111 @@ def run_dispute_audit(
         }
 
 
+_APP_TOPIC_KEYWORDS = (
+    "help&serve",
+    "help and serve",
+    "helpserve",
+    "food",
+    "box",
+    "boxes",
+    "store",
+    "bakery",
+    "cafe",
+    "kitchen",
+    "menu",
+    "mrp",
+    "discount",
+    "60",
+    "80",
+    "price",
+    "pay",
+    "counter",
+    "upi",
+    "cash",
+    "qr",
+    "reserve",
+    "reservation",
+    "pickup",
+    "otp",
+    "code",
+    "9:30",
+    "21:30",
+    "phase",
+    "rescue",
+    "free",
+    "ngo",
+    "shelter",
+    "hotspot",
+    "runner",
+    "volunteer",
+    "quota",
+    "cedar",
+    "fssai",
+    "darpan",
+    "12a",
+    "80g",
+    "register",
+    "apply",
+    "onboard",
+    "veg",
+    "jain",
+    "eggless",
+    "allergen",
+    "cooked",
+    "expiry",
+    "fresh",
+    "coupon",
+    "review",
+    "rating",
+    "complaint",
+    "dispute",
+    "inspect",
+    "spot",
+    "privacy",
+    "dpdp",
+    "delete",
+    "account",
+    "login",
+    "sign in",
+    "coimbatore",
+    "peelamedu",
+    "gandhipuram",
+    "rs puram",
+    "cmch",
+    "follow",
+    "alert",
+    "street",
+    "handover",
+    "photo",
+    "s3",
+    "ram",
+    "surplus",
+    "waste",
+    "meal",
+    "thali",
+    "status",
+    "trust",
+)
+
+_GREETING_WORDS = {"hi", "hello", "hey", "help", "namaste", "hi!", "hello!", "hey!"}
+
+_OFF_TOPIC_REPLY = (
+    "I'm Help&Serve Care AI and can only answer questions about the Help&Serve app — "
+    "such as 60–80% off Phase I food boxes, counter cash/UPI payments, 9:30 PM Free Rescue, "
+    "Night Shelters, or Store FSSAI / NGO / Runner registration."
+)
+
+
+def _is_helpandserve_topic(message: str) -> bool:
+    q = message.strip().lower()
+    if not q:
+        return False
+    tokens = {t.strip("?!.,") for t in q.split()}
+    if tokens and tokens.issubset(_GREETING_WORDS):
+        return True
+    return any(kw in q for kw in _APP_TOPIC_KEYWORDS)
+
+
 def run_support_agent(
     message: str,
     user: dict[str, Any],
@@ -230,7 +335,7 @@ def run_support_agent(
 ) -> dict[str, Any]:
     """
     Role-aware Customer Service AI Agent powered by Strands Agents SDK + Amazon Bedrock.
-    Uses @tool bindings over live DynamoDB state (boxes, orders, verification, Cedar quotas).
+    Strictly scoped to Help&Serve app & usage questions for both guests and signed-in users.
     """
     available_p1 = [b for b in boxes if b["status"] == "AVAILABLE" and b["phase"] == "PHASE_1"]
     available_p2 = [b for b in boxes if b["status"] == "AVAILABLE" and b["phase"] == "PHASE_2"]
@@ -242,16 +347,22 @@ def run_support_agent(
             "engine": "rate-limited",
         }
 
+    if not _is_helpandserve_topic(message):
+        return {"reply": _OFF_TOPIC_REPLY, "engine": "care-ai-guardrail"}
+
     system_prompt = (
-        "You are Help&Serve Care, the friendly, concise customer service AI assistant for Help&Serve "
+        "You are Help&Serve Care AI, the concise customer service assistant for Help&Serve "
         "(a 2-phase surplus food rescue app in India). Help users according to their active role.\n"
+        "STRICT GUARDRAIL: ONLY answer questions about the Help&Serve app, surplus boxes, pricing, "
+        "counter cash/UPI pickup, 9:30 PM Phase II Free Rescue, Night Shelters, Store FSSAI / NGO / Runner onboarding, "
+        "food safety cutoffs, privacy/DPDP, or the user's own account. Politely decline any off-topic question "
+        "(coding, math, trivia, sports, politics, recipes, general chat) and redirect to Help&Serve.\n"
         "Core rules you must state accurately:\n"
-        "- Phase I (7:30-9:30 PM IST): 60-80% off locked MenuCatalog MRP. Buyer reserves for 20 min, inspects open parcel at store, and pays store directly (Cash/Store UPI — zero in-app payment).\n"
-        "- Phase II (After 9:30 PM IST): Unclaimed boxes flip to Rs 0 Free Rescue (active 20-min buyer holds stay locked until expiry).\n"
-        "- Store FSSAI Gate: Hotels/bakeries must submit 14-digit FSSAI ID + menu card and get Admin approval before AWS Cedar lets them list food.\n"
-        "- Quotas: Volunteer Runners are capped by AWS Cedar at <=2 parcels/pickup and <=4 runs/week (trust >=60). Verified NGOs have unlimited claims.\n"
-        "- Handovers: NGO Phone OTP handover mints a Rs 50 Phase I coupon; Street/homeless drop uses RAM-only AI photo verification (never stored in S3, no coupons).\n"
-        "Keep answers concise (2-5 short sentences or bullet points) and use the tools when checking live boxes or account status."
+        "- Phase I (Before 9:30 PM IST): 60-80% off locked MenuCatalog MRP. Reserve for Rs 0 (20-min atomic hold), spot-check open parcel at counter, show Pickup OTP, and pay store directly (Cash/Store UPI — zero in-app payment, zero QR scanner).\n"
+        "- Phase II (9:30 PM IST onwards): Unclaimed safe boxes flip automatically to Rs 0 Free Rescue (protecting active 20-min buyer holds).\n"
+        "- Store & NGO Registration: Stores register via Store Owner tab with 14-digit FSSAI ID + FSSAI Certificate & Store Photo; NGOs register via NGO tab with Darpan/12A/80G proof. Both require Owner-Admin approval.\n"
+        "- Quotas & Handovers: Volunteer Runners are capped by AWS Cedar at <=2 parcels/pickup and <=4 runs/week (trust >=60). Verified NGOs have unlimited claims. NGO OTP handover mints a Rs 30 Phase I coupon; Street handover photos are RAM-only (never stored in S3, zero coupons).\n"
+        "Keep answers concise (2-4 short sentences)."
     )
 
     try:
@@ -286,7 +397,9 @@ def run_support_agent(
 
         @tool
         def get_my_account_status() -> str:
-            """Return the signed-in user's role, FSSAI verification status, trust score, weekly runs, orders, and coupons."""
+            """Return the current user's role, FSSAI/NGO verification status, trust score, weekly runs, orders, and coupons."""
+            if active_role == "GUEST":
+                return json.dumps({"role": "GUEST", "note": "Browse read-only; sign in with Mobile OTP to reserve or apply."})
             return json.dumps(
                 {
                     "name": user.get("name"),
@@ -316,37 +429,48 @@ def run_support_agent(
         reply = str(agent(f"[Active Role: {active_role}]{recent_ctx}\nUser: {message}")).strip()
         return {"reply": reply, "engine": f"strands-agents + {BEDROCK_MODEL_ID}"}
     except Exception:
-        # Grounded deterministic support fallback using live DB state
+        # Grounded deterministic support fallback using live DB state (also active if Bedrock is throttled)
         q = message.lower()
-        if any(k in q for k in ("fssai", "verify", "blocked", "list", "sell", "menu", "price")):
+        if any(k in q for k in ("register", "onboard", "apply", "darpan", "12a", "80g", "fssai", "verify", "blocked", "sell", "menu")):
             if active_role == "PROVIDER" and not user.get("fssai_verified"):
                 reply = (
                     f"Your store ({user.get('name')}) currently has status '{user.get('status')}' and is locked by AWS Cedar. "
-                    "Submit your 14-digit FSSAI Registration Number + menu item MRP in the Store Verification card, then wait for Admin approval."
+                    "Submit your 14-digit FSSAI Registration Number + menu item MRP, then wait for Owner-Admin approval."
                 )
             else:
                 reply = (
-                    "Verified stores can list boxes at 60–80% off their locked MenuCatalog MRP (e.g., 20–40% of MRP). "
-                    "Hot meals have a 4-hour cooked_at safety limit and bakery items have a 12-hour limit."
+                    "Tap Sign In / Join (or Partner / NGO in the header) and choose Store Owner or NGO: "
+                    "Stores submit a 14-digit FSSAI ID, FSSAI certificate, and storefront photo; "
+                    "NGOs submit Darpan / 12A / 80G proof. Both go live after Owner-Admin verification."
                 )
-        elif any(k in q for k in ("available", "box", "food", "veg", "jain", "eggless", "free", "phase")):
-            p1_txt = ", ".join(f"{b['item_name']} (₹{b['price']}, {b['dietary_tag']})" for b in available_p1[:3]) or "none right now"
-            p2_txt = ", ".join(f"{b['item_name']} (₹0 FREE, {b['dietary_tag']})" for b in available_p2[:3]) or "none right now"
-            reply = f"Live boxes right now — Phase I (60–80% off): {p1_txt}. Phase II (₹0 Free Rescue): {p2_txt}."
-        elif any(k in q for k in ("pay", "upi", "inspect", "spoil", "complaint", "refund")):
+        elif any(k in q for k in ("60", "80", "discount", "mrp", "how does", "price")):
             reply = (
-                "Help&Serve takes ₹0 in-app payment. Reserve a box for 20 minutes to get a Pickup OTP, inspect the open parcel at the store, "
-                "then pay the store directly (Cash or Store UPI). If anything looks spoiled, raise a Complaint Box ticket before leaving."
+                "Before 9:30 PM IST (Phase I), verified stores list closing-hour boxes strictly clamped at 60–80% off their locked MenuCatalog MRP "
+                "(no inflated fake MRPs). Reserve for ₹0 for 20 minutes and pay only after inspecting at the counter!"
             )
-        elif any(k in q for k in ("quota", "runner", "ngo", "coupon", "photo", "street", "homeless")):
+        elif any(k in q for k in ("9:30", "21:30", "free", "rescue", "phase", "shelter", "hotspot")):
+            p2_txt = ", ".join(f"{b['item_name']} (₹0)" for b in available_p2[:3]) or "transitions automatically at 9:30 PM IST"
+            reply = (
+                "At 9:30 PM IST (Asia/Kolkata), Amazon EventBridge flips unclaimed safe boxes to ₹0 Free Rescue for verified NGOs and Cedar-capped Volunteer Runners "
+                f"(active 20-min buyer reservations remain protected). Phase II queue: {p2_txt}."
+            )
+        elif any(k in q for k in ("pay", "upi", "cash", "counter", "inspect", "spoil", "complaint", "refund", "qr", "reserve")):
+            reply = (
+                "Help&Serve takes ₹0 in-app payment (no escrow or QR scanner). Reserve a box for 20 minutes to get a Pickup Code, "
+                "visually spot-check the open box at the store counter, and pay the store directly via Cash or Store UPI."
+            )
+        elif any(k in q for k in ("quota", "runner", "ngo", "coupon", "photo", "street", "s3", "ram")):
             reply = (
                 f"Volunteer Runners are capped by AWS Cedar at ≤2 parcels/pickup and ≤4 runs/week (you have {user.get('weekly_pickup_count', 0)}/4 this week). "
-                "Verified NGOs have unlimited claims. NGO Phone OTP handovers mint a ₹50 Phase I coupon; street handover photos are checked in RAM only and never saved to S3."
+                "Verified NGOs have unlimited claims. NGO OTP handovers mint a ₹30 Phase I coupon; street drop photos are checked in RAM only (zero S3 storage)."
             )
+        elif any(k in q for k in ("available", "box", "food", "veg", "jain", "eggless", "coimbatore", "store", "drop")):
+            p1_txt = ", ".join(f"{b['item_name']} (₹{b['price']}, {b['dietary_tag']})" for b in available_p1[:3]) or "none right now"
+            reply = f"Live Phase I drops right now (60–80% off): {p1_txt}. Plus {len(available_p2)} Phase II ₹0 rescue box(es) active."
         else:
             reply = (
-                f"Hi {user.get('name')}! You're signed in as {active_role}. Right now there are {len(available_p1)} Phase I discounted box(es) "
-                f"and {len(available_p2)} Phase II ₹0 rescue box(es) available. Ask me about available food, FSSAI verification, Pickup OTPs, or Cedar quotas!"
+                f"Hi {user.get('name', 'there')}! I'm Help&Serve Care AI. Right now there are {len(available_p1)} Phase I box(es) at 60–80% off "
+                f"and {len(available_p2)} Phase II ₹0 rescue box(es). Ask about discounts, counter Cash/UPI pickup, 9:30 PM Free Rescue, or Store/NGO registration!"
             )
 
         return {"reply": reply, "engine": "strands-care-fallback"}

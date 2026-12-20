@@ -342,7 +342,7 @@ export const HelpServeAPI = {
       body: JSON.stringify(payload),
     }),
   askSupportAssistant: async (message, history = []) =>
-    apiFetch('/api/assistant/chat', {
+    apiFetch('/api/care-ai/chat', {
       method: 'POST',
       body: JSON.stringify({ message, history }),
     }),
