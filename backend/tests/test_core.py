@@ -319,6 +319,52 @@ class ProductionHelpServeTests(unittest.TestCase):
         self.assertTrue(deleted_user["phone"].startswith("deleted-"))
         self.assertIsNone(store.get_user_by_phone("+919555555555"))
 
+    def test_10_digit_phone_normalization_and_sns_sandbox_fallback(self):
+        import app.main as main_mod
+        import app.notifications as notif_mod
+        from botocore.exceptions import ClientError
+
+        class FakeSns:
+            def publish(self, **kwargs):
+                raise ClientError({"Error": {"Code": "OptedOut", "Message": "Sandbox block"}}, "Publish")
+
+        orig_local_main = main_mod.LOCAL_MODE
+        orig_local_notif = notif_mod.LOCAL_MODE
+        orig_mode_main = main_mod.SMS_DELIVERY_MODE
+        orig_mode_notif = notif_mod.SMS_DELIVERY_MODE
+        orig_boto = notif_mod.boto3.client
+
+        try:
+            main_mod.LOCAL_MODE = False
+            notif_mod.LOCAL_MODE = False
+            main_mod.SMS_DELIVERY_MODE = "sandbox"
+            notif_mod.SMS_DELIVERY_MODE = "sandbox"
+            notif_mod.boto3.client = lambda *a, **kw: FakeSns()
+
+            # 10-digit Indian phone number (no +91 prefix) must normalize cleanly & return 200 (never 500)
+            r1 = self.client.post(
+                "/api/auth/request-otp",
+                json={"phone": "9876501234", "name": "Ravi", "accepted_dpdp_consent": True},
+            )
+            self.assertEqual(r1.status_code, 200, r1.text)
+            data = r1.json()
+            self.assertEqual(data["delivery_mode"], "sandbox")
+            self.assertEqual(len(data["sandbox_otp"]), 6)
+
+            r2 = self.client.post(
+                "/api/auth/verify-otp",
+                json={"phone": "9876501234", "otp": data["sandbox_otp"]},
+            )
+            self.assertEqual(r2.status_code, 200, r2.text)
+            self.assertEqual(r2.json()["user"]["phone"], "+919876501234")
+            self.assertNotIn("ADMIN", r2.json()["user"]["roles"])
+        finally:
+            main_mod.LOCAL_MODE = orig_local_main
+            notif_mod.LOCAL_MODE = orig_local_notif
+            main_mod.SMS_DELIVERY_MODE = orig_mode_main
+            notif_mod.SMS_DELIVERY_MODE = orig_mode_notif
+            notif_mod.boto3.client = orig_boto
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -251,9 +251,9 @@ export default function AdminReviewQueue() {
             audits.slice(0, 30).map((a) => (
               <div key={a.audit_id} className="bg-white rounded-xl p-3 border border-amber-900/10 text-[11px] space-y-0.5">
                 <p className="font-bold text-espresso flex items-center gap-1">
-                  <ClipboardList className="w-3.5 h-3.5 text-forest" /> {a.action} → {a.target}
+                  <ClipboardList className="w-3.5 h-3.5 text-forest" /> {a.action} → {a.target_id || a.target}
                 </p>
-                <p className="text-espresso/60">{a.detail || 'Verified owner admin action'}</p>
+                <p className="text-espresso/60">{a.details || a.detail || 'Verified owner admin action'}</p>
               </div>
             ))
           )}

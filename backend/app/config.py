@@ -9,6 +9,7 @@ ENVIRONMENT = os.getenv("ENVIRONMENT", "prod")
 LOCAL_MODE = os.getenv("LOCAL_MODE", "false").lower() == "true"
 FREE_AUTH_MODE = os.getenv("FREE_AUTH_MODE", "true").lower() == "true"
 SMS_PROVIDER = os.getenv("SMS_PROVIDER", "sns")  # sns | msg91 | twilio
+SMS_DELIVERY_MODE = os.getenv("SMS_DELIVERY_MODE", "sandbox")  # sandbox | live-dlt
 DLT_TEMPLATE_ID = os.getenv("DLT_TEMPLATE_ID", "")
 DLT_ENTITY_ID = os.getenv("DLT_ENTITY_ID", "")
 

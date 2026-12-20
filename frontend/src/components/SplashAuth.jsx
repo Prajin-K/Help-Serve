@@ -22,6 +22,14 @@ const TABS = [
   { id: 'NGO', label: 'NGO', Icon: HeartHandshake },
 ];
 
+function normalizeIndianPhone(raw) {
+  const cleaned = String(raw || '').replace(/[\s\-()]/g, '').trim();
+  if (/^0\d{10}$/.test(cleaned)) return `+91${cleaned.slice(1)}`;
+  if (/^91\d{10}$/.test(cleaned)) return `+${cleaned}`;
+  if (/^\d{10}$/.test(cleaned)) return `+91${cleaned}`;
+  return cleaned;
+}
+
 export default function SplashAuth({
   onAuthenticated,
   onBackToExplore = null,
@@ -53,6 +61,7 @@ export default function SplashAuth({
 
   const [otpSent, setOtpSent] = useState(false);
   const [otp, setOtp] = useState('');
+  const [sandboxOtpBanner, setSandboxOtpBanner] = useState('');
   const [loading, setLoading] = useState(false);
   const [stepMsg, setStepMsg] = useState('');
   const [error, setError] = useState('');
@@ -63,6 +72,7 @@ export default function SplashAuth({
     setSubMode(initialSubMode || 'REGISTER');
     setOtpSent(false);
     setOtp('');
+    setSandboxOtpBanner('');
     setError('');
   }, [initialRoleTab, initialSubMode]);
 
@@ -71,6 +81,7 @@ export default function SplashAuth({
     setSubMode(nextTab === 'USER' ? 'LOGIN' : initialSubMode || 'REGISTER');
     setOtpSent(false);
     setOtp('');
+    setSandboxOtpBanner('');
     setError('');
   }
 
@@ -120,7 +131,10 @@ export default function SplashAuth({
     }
 
     setLoading(true);
+    setSandboxOtpBanner('');
     try {
+      const normalizedPhone = normalizeIndianPhone(phone);
+      setPhone(normalizedPhone);
       const applicantName =
         roleTab === 'PROVIDER' && subMode === 'REGISTER'
           ? storeName
@@ -134,13 +148,16 @@ export default function SplashAuth({
           ? ngoArea
           : area;
 
-      await HelpServeAPI.requestOtp({
-        phone,
+      const otpRes = await HelpServeAPI.requestOtp({
+        phone: normalizedPhone,
         email: '',
         name: applicantName,
         area: applicantArea || 'Coimbatore',
         accepted_dpdp_consent: isLoginOnly ? true : dpdpConsent,
       });
+      if (otpRes?.sandbox_otp) {
+        setSandboxOtpBanner(String(otpRes.sandbox_otp));
+      }
       setOtpSent(true);
     } catch (err) {
       setError(err.message);
@@ -155,8 +172,9 @@ export default function SplashAuth({
     setStepMsg('');
     setLoading(true);
     try {
+      const normalizedPhone = normalizeIndianPhone(phone);
       const res = await HelpServeAPI.verifyOtp({
-        phone,
+        phone: normalizedPhone,
         email: '',
         otp,
       });
@@ -526,6 +544,16 @@ export default function SplashAuth({
               <ShieldCheck className="w-3.5 h-3.5" />
               Enter the 6-digit verification code sent to {phone}
             </p>
+            {sandboxOtpBanner && (
+              <div className="bg-amber-400/20 border border-amber-300/50 rounded-xl px-3 py-2 text-xs text-amber-100">
+                <span className="font-bold text-amber-300 block">
+                  Sandbox Verification Code: <span className="tracking-widest text-sm">{sandboxOtpBanner}</span>
+                </span>
+                <span className="text-[10px] text-amber-100/80">
+                  AWS SNS SMS Sandbox / DLT pending — enter this 6-digit code below to continue.
+                </span>
+              </div>
+            )}
             <input
               type="text"
               required

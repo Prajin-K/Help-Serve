@@ -15,6 +15,7 @@ from .config import (
     CORS_ALLOW_ORIGIN_REGEX,
     CORS_ALLOW_ORIGINS,
     FREE_AUTH_MODE,
+    LOCAL_MODE,
     MAX_OTP_ATTEMPTS,
     MAX_UPLOAD_BYTES,
     OTP_EXPIRY_SECONDS,
@@ -22,6 +23,7 @@ from .config import (
     OTP_PER_PHONE_15M_LIMIT,
     RESERVATION_WINDOW_SECONDS,
     SHELF_LIFE_SECONDS,
+    SMS_DELIVERY_MODE,
     TTL_ARCHIVE_SECONDS,
     current_week_key,
     now_epoch,
@@ -177,10 +179,14 @@ def health() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 def _normalize_phone(phone: str) -> str:
     cleaned = re.sub(r"[\s\-()]", "", phone.strip())
-    if re.fullmatch(r"\d{10}", cleaned):
+    if re.fullmatch(r"0\d{10}", cleaned):
+        cleaned = f"+91{cleaned[1:]}"
+    elif re.fullmatch(r"91\d{10}", cleaned):
+        cleaned = f"+{cleaned}"
+    elif re.fullmatch(r"\d{10}", cleaned):
         cleaned = f"+91{cleaned}"
     if not re.fullmatch(r"\+\d{10,15}", cleaned):
-        raise HTTPException(status_code=400, detail="Enter a valid mobile number (e.g., +919876543210).")
+        raise HTTPException(status_code=400, detail="Enter a valid mobile number (e.g., 9876543210 or +919876543210).")
     return cleaned
 
 
@@ -236,18 +242,41 @@ def request_otp(req: RequestOtpRequest, request: Request) -> dict[str, Any]:
     user["otp_attempts"] = 0
     store.put_user(user)
 
+    sms_res: dict[str, Any] | bool = True
     if phone:
-        send_otp_sms(phone, otp)
+        sms_res = send_otp_sms(phone, otp)
     else:
         send_otp_email(email, otp)
 
-    log_event(logger, "otp_dispatched", phone=phone, email=email, ip=ip)
-    return {
+    delivered = sms_res.get("delivered", True) if isinstance(sms_res, dict) else bool(sms_res)
+    is_sandbox_fallback = (
+        bool(phone)
+        and not LOCAL_MODE
+        and (SMS_DELIVERY_MODE != "live-dlt" or not delivered)
+    )
+
+    log_event(
+        logger,
+        "otp_dispatched",
+        phone=phone,
+        email=email,
+        ip=ip,
+        delivery_mode="sandbox" if is_sandbox_fallback else "live",
+    )
+    resp: dict[str, Any] = {
         "sent": True,
         "channel": "sms" if phone else "email",
+        "delivery_mode": "sandbox" if is_sandbox_fallback else ("local" if LOCAL_MODE else "live"),
         "expires_in_seconds": OTP_EXPIRY_SECONDS,
-        "message": "Verification code sent. Valid for 5 minutes.",
+        "message": (
+            "AWS SNS SMS Sandbox active: enter the Sandbox Verification Code shown below."
+            if is_sandbox_fallback
+            else "Verification code sent. Valid for 5 minutes."
+        ),
     }
+    if is_sandbox_fallback:
+        resp["sandbox_otp"] = otp
+    return resp
 
 
 @app.post("/api/auth/verify-otp")

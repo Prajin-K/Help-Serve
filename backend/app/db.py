@@ -110,24 +110,24 @@ class Store:
         if self.local:
             rec = _LOCAL.rate_limits.get(key)
             if not rec or int(rec["ttl_expiry"]) <= now:
-                _LOCAL.rate_limits[key] = {"limit_key": key, "count": 1, "ttl_expiry": now + window_seconds}
+                _LOCAL.rate_limits[key] = {"pk": key, "count": 1, "ttl_expiry": now + window_seconds}
                 return True
             if int(rec["count"]) >= limit:
                 return False
             rec["count"] = int(rec["count"]) + 1
             return True
 
-        resp = self._rate_limits.get_item(Key={"limit_key": key})
+        resp = self._rate_limits.get_item(Key={"pk": key})
         rec = resp.get("Item")
         if not rec or int(rec.get("ttl_expiry", 0)) <= now:
             self._rate_limits.put_item(
-                Item=_to_dynamo({"limit_key": key, "count": 1, "ttl_expiry": now + window_seconds})
+                Item=_to_dynamo({"pk": key, "count": 1, "ttl_expiry": now + window_seconds})
             )
             return True
         if int(rec.get("count", 0)) >= limit:
             return False
         self._rate_limits.update_item(
-            Key={"limit_key": key},
+            Key={"pk": key},
             UpdateExpression="SET #c = #c + :inc",
             ExpressionAttributeNames={"#c": "count"},
             ExpressionAttributeValues={":inc": 1},

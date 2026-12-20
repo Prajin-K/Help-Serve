@@ -35,6 +35,7 @@ Globals:
         ENVIRONMENT: !Ref Environment
         FREE_AUTH_MODE: !Ref FreeAuthMode
         SMS_PROVIDER: !Ref SmsProvider
+        SMS_DELIVERY_MODE: "sandbox"
         USERS_TABLE: !Ref UsersTable
         MENU_TABLE: !Ref MenuCatalogTable
         BOXES_TABLE: !Ref FoodBoxesTable
