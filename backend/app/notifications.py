@@ -1,6 +1,8 @@
 """Pluggable SMS/Email OTP Delivery & Firebase Cloud Messaging (FCM) Push Adapter."""
+import base64
 import json
 import os
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -59,8 +61,6 @@ def send_otp_sms(phone: str, otp: str) -> dict[str, Any]:
             from_num = os.getenv("TWILIO_FROM_NUMBER", "")
             if not (sid and tok and from_num):
                 raise RuntimeError("Twilio env vars not configured")
-            import base64
-            import urllib.parse
 
             data = urllib.parse.urlencode({"To": phone, "From": from_num, "Body": msg}).encode("utf-8")
             creds = base64.b64encode(f"{sid}:{tok}".encode("utf-8")).decode("ascii")

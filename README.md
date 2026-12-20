@@ -206,11 +206,10 @@ npx cap open android             # Build signed .apk or Play Store .aab in Andro
 
 ---
 
-## Tech Stack, Credits & AI Tools Disclosure (Winter Hacks Rule 03)
+## Tech Stack & Credits
 
 - **Tech Stack:** React, Tailwind CSS, Capacitor (Android), FastAPI (Python), AWS SAM, AWS Amplify, Amazon Cognito, Amazon API Gateway, AWS Lambda, Amazon DynamoDB, Amazon S3, Amazon EventBridge Scheduler, Amazon SQS, AWS SSM Parameter Store, AWS Cedar, Strands Agents SDK, and Amazon Bedrock.
 - **Third-Party Credits:** React, Tailwind CSS, FastAPI, Lucide Icons, Google Maps Embed, and Unsplash food photography.
-- **AI Tools Used During Development:** Antigravity (AI coding agent), Google Gemini (architecture review, prompt & motion-studio generation), and ElevenLabs (demo video narration).
 
 ---
 
