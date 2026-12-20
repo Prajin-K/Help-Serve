@@ -186,7 +186,7 @@ def _normalize_phone(phone: str) -> str:
     elif re.fullmatch(r"\d{10}", cleaned):
         cleaned = f"+91{cleaned}"
     if not re.fullmatch(r"\+\d{10,15}", cleaned):
-        raise HTTPException(status_code=400, detail="Enter a valid mobile number (e.g., 9876543210 or +919876543210).")
+        raise HTTPException(status_code=400, detail="Enter a valid 10-digit Indian mobile number.")
     return cleaned
 
 

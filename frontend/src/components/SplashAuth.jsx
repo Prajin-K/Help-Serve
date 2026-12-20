@@ -134,7 +134,9 @@ export default function SplashAuth({
     setSandboxOtpBanner('');
     try {
       const normalizedPhone = normalizeIndianPhone(phone);
-      setPhone(normalizedPhone);
+      if (!/^\+91\d{10}$/.test(normalizedPhone) && !/^\+\d{10,15}$/.test(normalizedPhone)) {
+        throw new Error('Enter a valid 10-digit mobile number.');
+      }
       const applicantName =
         roleTab === 'PROVIDER' && subMode === 'REGISTER'
           ? storeName
@@ -359,16 +361,22 @@ export default function SplashAuth({
 
         {!otpSent ? (
           <form onSubmit={handleRequestOtp} className="space-y-2.5">
-            {/* Mobile Number (all tabs) */}
-            <div className="flex items-center gap-2 bg-white/10 border border-white/20 rounded-xl px-3 py-2.5">
+            {/* Mobile Number with fixed non-editable +91 pill (all tabs) */}
+            <div className="flex items-center gap-2 bg-white/10 border border-white/20 rounded-xl px-3 py-2">
               <Phone className="w-4 h-4 text-amber-300 shrink-0" />
+              <span className="bg-white/15 border border-white/20 text-amber-200 font-bold text-xs px-2 py-1 rounded-lg select-none shrink-0">
+                +91
+              </span>
               <input
                 type="tel"
+                inputMode="numeric"
+                pattern="[0-9]{10}"
+                maxLength={10}
                 required
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+91 98765 43210"
-                className="bg-transparent w-full text-sm text-white placeholder-white/50 outline-none"
+                onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                placeholder="Enter 10-digit mobile number"
+                className="bg-transparent w-full text-sm text-white placeholder-white/50 outline-none tracking-wider"
               />
             </div>
 
@@ -542,7 +550,7 @@ export default function SplashAuth({
           <form onSubmit={handleVerifyOtp} className="space-y-3">
             <p className="text-xs text-amber-200 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5" />
-              Enter the 6-digit verification code sent to {phone}
+              Enter the 6-digit verification code sent to {normalizeIndianPhone(phone)}
             </p>
             {sandboxOtpBanner && (
               <div className="bg-amber-400/20 border border-amber-300/50 rounded-xl px-3 py-2 text-xs text-amber-100">
