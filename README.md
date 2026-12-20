@@ -215,6 +215,6 @@ npx cap open android             # Build signed .apk or Play Store .aab in Andro
 
 ## Team & License
 
-Built with ❤️ in **Coimbatore, India** for **Winter Hacks 2026 (WeMakeDevs × AWS Builder Center)** by **Prajin K**, **Sangamithra C V**, **Shailesh R K**, and **Hrithick**.
+Built with ❤️ in **Coimbatore, India** for **Winter Hacks 2026 (WeMakeDevs × AWS Builder Center)** by **Prajin K**, **Hrithick**, **Shailesh R K**, and **Sangamithra C V**.
 
 Licensed under the [MIT License](LICENSE).
